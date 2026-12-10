@@ -1,0 +1,130 @@
+//! The chat list.
+
+use anyhow::Result;
+use rusqlite::{Connection, OptionalExtension};
+
+use super::{contacts, messages};
+use crate::model::{Chat, Jid};
+use crate::{placeholder, unix_now};
+
+/// Newest first. Chats where nothing was ever said are left out.
+pub fn list(conn: &Connection) -> Result<Vec<Chat>> {
+    list_at(conn, unix_now())
+}
+
+pub(crate) fn list_at(conn: &Connection, now: i64) -> Result<Vec<Chat>> {
+    let mut chats = conn
+        .prepare_cached(
+            "SELECT jid, is_group, unread, last_ts, last_preview, muted_until > ?1
+             FROM chats WHERE last_ts > 0 ORDER BY last_ts DESC, jid",
+        )?
+        .query_map([now], |r| {
+            Ok(Chat {
+                jid: Jid(r.get(0)?),
+                name: String::new(),
+                is_group: r.get(1)?,
+                unread: r.get(2)?,
+                last_ts: r.get(3)?,
+                last_preview: r.get(4)?,
+                muted: r.get(5)?,
+            })
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for chat in &mut chats {
+        chat.name = contacts::display_name(conn, &chat.jid)?;
+    }
+    Ok(chats)
+}
+
+/// Takes over what the phone knows about a chat. Its preview comes from the messages.
+pub fn upsert(conn: &Connection, chat: &Chat) -> Result<()> {
+    ensure(conn, &chat.jid)?;
+    // The phone sends its history in parts, all with the unread count from when it was linked, so a later
+    // part must neither bring back messages read since nor hide newer ones.
+    conn.prepare_cached(
+        "UPDATE chats SET
+             name = CASE WHEN ?2 = '' THEN name ELSE ?2 END,
+             unread = CASE WHEN ?4 > read_ts THEN max(unread, ?3) ELSE unread END,
+             last_ts = max(last_ts, ?4)
+         WHERE jid = ?1",
+    )?
+    .execute((&chat.jid.0, &chat.name, chat.unread, chat.last_ts))?;
+    Ok(())
+}
+
+pub fn set_muted(conn: &Connection, chat: &Jid, until: i64) -> Result<()> {
+    ensure(conn, chat)?;
+    conn.execute(
+        "UPDATE chats SET muted_until = ?2 WHERE jid = ?1",
+        (&chat.0, until),
+    )?;
+    Ok(())
+}
+
+/// Counts messages up to `up_to_ts` as read. Returns whether the unread count changed.
+pub fn mark_read(conn: &Connection, chat: &Jid, up_to_ts: i64) -> Result<bool> {
+    ensure(conn, chat)?;
+    let before = unread(conn, chat)?;
+    conn.prepare_cached(
+        "UPDATE chats SET
+             read_ts = max(read_ts, ?2),
+             unread = min(unread, (SELECT count(*) FROM messages
+                                   WHERE chat = ?1 AND ts > ?2 AND NOT from_me))
+         WHERE jid = ?1",
+    )?
+    .execute((&chat.0, up_to_ts))?;
+    Ok(unread(conn, chat)? != before)
+}
+
+pub(crate) fn add_unread(conn: &Connection, chat: &Jid) -> Result<()> {
+    conn.prepare_cached("UPDATE chats SET unread = unread + 1 WHERE jid = ?1")?
+        .execute([&chat.0])?;
+    Ok(())
+}
+
+/// Brings the time and preview up to date with the newest message.
+pub(crate) fn refresh_last(conn: &Connection, chat: &Jid) -> Result<()> {
+    ensure(conn, chat)?;
+    if let Some((ts, kind, text)) = messages::newest(conn, chat)? {
+        conn.prepare_cached(
+            "UPDATE chats SET last_ts = max(last_ts, ?2), last_preview = ?3 WHERE jid = ?1",
+        )?
+        .execute((&chat.0, ts, placeholder::preview(&kind, text.as_deref())))?;
+    }
+    Ok(())
+}
+
+pub(crate) struct Attention {
+    pub read_ts: i64,
+    pub muted_until: i64,
+}
+
+pub(crate) fn attention(conn: &Connection, chat: &Jid) -> Result<Attention> {
+    let found = conn
+        .prepare_cached("SELECT read_ts, muted_until FROM chats WHERE jid = ?1")?
+        .query_row([&chat.0], |r| {
+            Ok(Attention {
+                read_ts: r.get(0)?,
+                muted_until: r.get(1)?,
+            })
+        })
+        .optional()?;
+    Ok(found.unwrap_or(Attention {
+        read_ts: 0,
+        muted_until: 0,
+    }))
+}
+
+fn unread(conn: &Connection, chat: &Jid) -> Result<u32> {
+    Ok(conn
+        .prepare_cached("SELECT unread FROM chats WHERE jid = ?1")?
+        .query_row([&chat.0], |r| r.get(0))?)
+}
+
+fn ensure(conn: &Connection, chat: &Jid) -> Result<()> {
+    conn.prepare_cached(
+        "INSERT INTO chats (jid, name, is_group) VALUES (?1, '', ?2) ON CONFLICT DO NOTHING",
+    )?
+    .execute((&chat.0, chat.is_group()))?;
+    Ok(())
+}

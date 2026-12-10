@@ -79,3 +79,6 @@ pub struct Message {
     pub status: Ack,
     pub reactions: Vec<(Jid, String)>,
 }
+
+/// `type_name` of a message that could not be decrypted. The readable one may follow under the same id.
+pub const UNDECRYPTABLE: &str = "undecryptable";

@@ -1,4 +1,7 @@
+pub mod chats;
+pub mod contacts;
 pub mod kv;
+pub mod messages;
 
 use std::path::Path;
 use std::time::Duration;
@@ -7,7 +10,7 @@ use anyhow::{Result, ensure};
 use rusqlite::{Connection, TransactionBehavior};
 
 /// Each entry upgrades the schema by one version. Append only; never edit a shipped entry.
-const MIGRATIONS: &[&str] = &[include_str!("schema.sql")];
+const MIGRATIONS: &[&str] = &[include_str!("schema.sql"), include_str!("v2_sync.sql")];
 
 /// Opens the database, creating or upgrading the schema as needed.
 pub fn open(path: &Path) -> Result<Connection> {
@@ -52,7 +55,14 @@ mod tests {
 
         let conn = open(&path).unwrap();
 
-        for table in ["chats", "messages", "reactions", "kv", "messages_fts"] {
+        for table in [
+            "chats",
+            "messages",
+            "reactions",
+            "kv",
+            "messages_fts",
+            "contacts",
+        ] {
             let found: i64 = conn
                 .query_row(
                     "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
@@ -69,7 +79,7 @@ mod tests {
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 1);
+        assert_eq!(version, MIGRATIONS.len() as i64);
         let kept: i64 = conn
             .query_row("SELECT count(*) FROM kv", [], |r| r.get(0))
             .unwrap();

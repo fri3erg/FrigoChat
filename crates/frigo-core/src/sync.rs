@@ -1,0 +1,621 @@
+//! Turns WhatsApp events into database changes, and says what the interface must refresh.
+
+use anyhow::Result;
+use rusqlite::Connection;
+use serde::Serialize;
+
+use crate::db::messages::{self, Stored};
+use crate::db::{chats, contacts};
+use crate::model::{Jid, Message};
+use crate::wa::WaEvent;
+use crate::{placeholder, unix_now};
+
+/// Messages older than this arrived while the PC was off; they count as unread but raise no notification.
+const NOTIFY_WITHIN_SECS: i64 = 120;
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(tag = "type", content = "data", rename_all = "snake_case")]
+pub enum UiEvent {
+    /// Chats, or people whose name changed.
+    ChatsChanged(Vec<Jid>),
+    NewMessage(Message),
+    MessageUpdated {
+        chat: Jid,
+        id: String,
+    },
+    Qr(String),
+    Connection(ConnState),
+    LoggedOut,
+    Notify {
+        chat: Jid,
+        title: String,
+        body: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum ConnState {
+    Connected,
+    Disconnected { reason: String },
+}
+
+/// Stores one event, completely or not at all. `active_chat` is the one the user is looking at.
+/// To store many events quickly, call this inside a transaction.
+pub fn apply(conn: &Connection, ev: WaEvent, active_chat: Option<&Jid>) -> Result<Vec<UiEvent>> {
+    apply_at(conn, ev, active_chat, unix_now())
+}
+
+fn apply_at(
+    conn: &Connection,
+    ev: WaEvent,
+    active_chat: Option<&Jid>,
+    now: i64,
+) -> Result<Vec<UiEvent>> {
+    if !conn.is_autocommit() {
+        return store(conn, ev, active_chat, now);
+    }
+    let tx = conn.unchecked_transaction()?;
+    let events = store(&tx, ev, active_chat, now)?;
+    tx.commit()?;
+    Ok(events)
+}
+
+fn store(
+    conn: &Connection,
+    ev: WaEvent,
+    active_chat: Option<&Jid>,
+    now: i64,
+) -> Result<Vec<UiEvent>> {
+    let chat_changed = |changed: bool, chat: Jid| match changed {
+        true => vec![UiEvent::ChatsChanged(vec![chat])],
+        false => vec![],
+    };
+    let message_updated = |changed: bool, chat: Jid, id: String| match changed {
+        true => vec![UiEvent::MessageUpdated { chat, id }],
+        false => vec![],
+    };
+    Ok(match ev {
+        WaEvent::Qr(code) => vec![UiEvent::Qr(code)],
+        WaEvent::Connected => vec![UiEvent::Connection(ConnState::Connected)],
+        WaEvent::Disconnected { reason } => {
+            vec![UiEvent::Connection(ConnState::Disconnected { reason })]
+        }
+        WaEvent::LoggedOut => vec![UiEvent::LoggedOut],
+        WaEvent::ChatUpsert(chat) => {
+            chats::upsert(conn, &chat)?;
+            chat_changed(true, chat.jid)
+        }
+        WaEvent::ContactName { jid, name, saved } => {
+            chat_changed(contacts::put(conn, &jid, &name, saved)?, jid)
+        }
+        WaEvent::Muted { chat, until } => {
+            chats::set_muted(conn, &chat, until)?;
+            chat_changed(true, chat)
+        }
+        WaEvent::ReadElsewhere { chat, up_to_ts } => {
+            chat_changed(chats::mark_read(conn, &chat, up_to_ts)?, chat)
+        }
+        WaEvent::Message(msg) => message(conn, msg, active_chat, now)?,
+        WaEvent::History(msg) => match messages::store(conn, &msg)? {
+            Stored::New => {
+                chats::refresh_last(conn, &msg.chat)?;
+                chat_changed(true, msg.chat)
+            }
+            stored => known_message(conn, msg, stored)?,
+        },
+        WaEvent::Ack { chat, id, status } => {
+            let changed = messages::raise_status(conn, &chat, &id, status)?;
+            message_updated(changed, chat, id)
+        }
+        WaEvent::Reaction {
+            chat,
+            id,
+            from,
+            emoji,
+        } => {
+            let changed = messages::react(conn, &chat, &id, &from, &emoji)?;
+            message_updated(changed, chat, id)
+        }
+    })
+}
+
+fn message(
+    conn: &Connection,
+    msg: Message,
+    active_chat: Option<&Jid>,
+    now: i64,
+) -> Result<Vec<UiEvent>> {
+    let stored = messages::store(conn, &msg)?;
+    if stored != Stored::New {
+        return known_message(conn, msg, stored);
+    }
+    chats::refresh_last(conn, &msg.chat)?;
+    let chat = msg.chat.clone();
+    let mut notify = None;
+    if !msg.from_me {
+        let attention = chats::attention(conn, &chat)?;
+        if active_chat == Some(&chat) {
+            chats::mark_read(conn, &chat, msg.ts)?;
+        } else if msg.ts > attention.read_ts {
+            chats::add_unread(conn, &chat)?;
+            if attention.muted_until <= now && msg.ts >= now - NOTIFY_WITHIN_SECS {
+                notify = Some(notification(conn, &msg)?);
+            }
+        }
+    }
+    let mut events = vec![UiEvent::NewMessage(msg), UiEvent::ChatsChanged(vec![chat])];
+    events.extend(notify);
+    Ok(events)
+}
+
+fn known_message(conn: &Connection, msg: Message, stored: Stored) -> Result<Vec<UiEvent>> {
+    let updated = UiEvent::MessageUpdated {
+        chat: msg.chat.clone(),
+        id: msg.id,
+    };
+    Ok(match stored {
+        Stored::Replaced => {
+            chats::refresh_last(conn, &msg.chat)?;
+            vec![updated, UiEvent::ChatsChanged(vec![msg.chat])]
+        }
+        Stored::StatusRaised => vec![updated],
+        Stored::New | Stored::Unchanged => vec![],
+    })
+}
+
+fn notification(conn: &Connection, msg: &Message) -> Result<UiEvent> {
+    let mut body = placeholder::preview(&msg.kind, msg.text.as_deref());
+    if msg.chat.is_group() {
+        body = format!("{}: {body}", contacts::display_name(conn, &msg.sender)?);
+    }
+    Ok(UiEvent::Notify {
+        chat: msg.chat.clone(),
+        title: contacts::display_name(conn, &msg.chat)?,
+        body,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{Ack, Chat, MediaRef, MediaState, MessageKind, UNDECRYPTABLE};
+
+    const NOW: i64 = 1_800_000_000;
+    const ANNA: &str = "391@s.whatsapp.net";
+    const GROUP: &str = "77@g.us";
+
+    struct Db {
+        conn: Connection,
+        _dir: tempfile::TempDir,
+    }
+
+    impl Db {
+        fn new() -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            let conn = crate::db::open(&dir.path().join("t.db")).unwrap();
+            Self { conn, _dir: dir }
+        }
+
+        fn apply(&self, ev: WaEvent) -> Vec<UiEvent> {
+            apply_at(&self.conn, ev, None, NOW).unwrap()
+        }
+
+        fn chat(&self, chat: &str) -> Chat {
+            chats::list_at(&self.conn, NOW)
+                .unwrap()
+                .into_iter()
+                .find(|c| c.jid.0 == chat)
+                .expect("chat is listed")
+        }
+
+        fn message(&self, chat: &str, id: &str) -> Message {
+            messages::get(&self.conn, &jid(chat), id).unwrap().unwrap()
+        }
+
+        fn ids(&self, before: Option<i64>, limit: u32) -> Vec<String> {
+            let page = messages::page(&self.conn, &jid(ANNA), before, limit).unwrap();
+            page.into_iter().map(|m| m.id).collect()
+        }
+    }
+
+    fn jid(s: &str) -> Jid {
+        Jid(s.into())
+    }
+
+    fn msg(id: &str, ts: i64) -> Message {
+        Message {
+            id: id.into(),
+            chat: jid(ANNA),
+            sender: jid(ANNA),
+            from_me: false,
+            ts,
+            kind: MessageKind::Text,
+            text: Some(format!("text {id}")),
+            quoted_id: None,
+            media: None,
+            status: Ack::Delivered,
+            reactions: vec![],
+        }
+    }
+
+    fn mine(id: &str, status: Ack) -> Message {
+        Message {
+            from_me: true,
+            sender: jid("me@s.whatsapp.net"),
+            status,
+            ..msg(id, NOW)
+        }
+    }
+
+    fn name(who: &str, name: &str, saved: bool) -> WaEvent {
+        WaEvent::ContactName {
+            jid: jid(who),
+            name: name.into(),
+            saved,
+        }
+    }
+
+    fn upsert(unread: u32, last_ts: i64) -> WaEvent {
+        WaEvent::ChatUpsert(Chat {
+            jid: jid(ANNA),
+            name: String::new(),
+            is_group: false,
+            unread,
+            last_ts,
+            last_preview: String::new(),
+            muted: false,
+        })
+    }
+
+    fn read(up_to_ts: i64) -> WaEvent {
+        WaEvent::ReadElsewhere {
+            chat: jid(ANNA),
+            up_to_ts,
+        }
+    }
+
+    fn ack(id: &str, status: Ack) -> WaEvent {
+        WaEvent::Ack {
+            chat: jid(ANNA),
+            id: id.into(),
+            status,
+        }
+    }
+
+    fn react(from: &str, emoji: &str) -> WaEvent {
+        WaEvent::Reaction {
+            chat: jid(ANNA),
+            id: "1".into(),
+            from: jid(from),
+            emoji: emoji.into(),
+        }
+    }
+
+    fn notification(events: &[UiEvent]) -> Option<(&str, &str)> {
+        events.iter().find_map(|e| match e {
+            UiEvent::Notify { title, body, .. } => Some((title.as_str(), body.as_str())),
+            _ => None,
+        })
+    }
+
+    #[test]
+    fn new_message_updates_chat_and_unread() {
+        let db = Db::new();
+        let events = db.apply(WaEvent::Message(msg("1", NOW)));
+
+        assert_eq!(events[0], UiEvent::NewMessage(msg("1", NOW)));
+        assert_eq!(events[1], UiEvent::ChatsChanged(vec![jid(ANNA)]));
+        assert_eq!(notification(&events), Some(("+391", "text 1")));
+        let chat = db.chat(ANNA);
+        assert_eq!((chat.unread, chat.last_ts), (1, NOW));
+        assert_eq!(chat.last_preview, "text 1");
+        assert_eq!(db.message(ANNA, "1"), msg("1", NOW));
+    }
+
+    #[test]
+    fn every_field_of_a_message_is_kept() {
+        let db = Db::new();
+        let full = Message {
+            kind: MessageKind::Document {
+                file_name: "a.pdf".into(),
+            },
+            quoted_id: Some("0".into()),
+            media: Some(MediaRef {
+                mime: "application/pdf".into(),
+                size: 5_000_000_000,
+                local_path: Some("C:/a.pdf".into()),
+                state: MediaState::Ready,
+            }),
+            ..mine("1", Ack::Read)
+        };
+        db.apply(WaEvent::Message(full.clone()));
+        assert_eq!(db.message(ANNA, "1"), full);
+    }
+
+    #[test]
+    fn my_own_message_from_the_phone_is_not_unread() {
+        let db = Db::new();
+        let events = db.apply(WaEvent::Message(mine("1", Ack::Sent)));
+        assert_eq!(notification(&events), None);
+        assert_eq!(db.chat(ANNA).unread, 0);
+        assert_eq!(db.chat(ANNA).last_preview, "text 1");
+    }
+
+    #[test]
+    fn offline_batch_dedup() {
+        let db = Db::new();
+        for _ in 0..2 {
+            for i in 0..50 {
+                db.apply(WaEvent::Message(msg(&i.to_string(), NOW - 500 + i)));
+            }
+        }
+        assert_eq!(db.ids(None, 100).len(), 50);
+        assert_eq!(db.chat(ANNA).unread, 50);
+        assert_eq!(db.apply(WaEvent::Message(msg("0", NOW - 500))), vec![]);
+    }
+
+    #[test]
+    fn an_older_message_arriving_late_does_not_replace_the_preview() {
+        let db = Db::new();
+        db.apply(WaEvent::Message(msg("new", NOW)));
+        db.apply(WaEvent::Message(msg("old", NOW - 60)));
+        let chat = db.chat(ANNA);
+        assert_eq!(
+            (chat.last_ts, chat.last_preview.as_str()),
+            (NOW, "text new")
+        );
+    }
+
+    #[test]
+    fn read_elsewhere_clears_unread() {
+        let db = Db::new();
+        db.apply(WaEvent::Message(msg("1", NOW - 10)));
+        assert_eq!(
+            db.apply(read(NOW - 5)),
+            vec![UiEvent::ChatsChanged(vec![jid(ANNA)])]
+        );
+        assert_eq!(db.chat(ANNA).unread, 0);
+    }
+
+    #[test]
+    fn read_elsewhere_keeps_messages_that_came_after_it() {
+        let db = Db::new();
+        db.apply(WaEvent::Message(msg("1", NOW - 10)));
+        db.apply(WaEvent::Message(msg("2", NOW)));
+        db.apply(read(NOW - 5));
+        assert_eq!(db.chat(ANNA).unread, 1);
+    }
+
+    #[test]
+    fn a_message_already_read_on_the_phone_is_neither_unread_nor_notified() {
+        let db = Db::new();
+        db.apply(read(NOW));
+        let events = db.apply(WaEvent::Message(msg("1", NOW - 1)));
+        assert_eq!(notification(&events), None);
+        assert_eq!(db.chat(ANNA).unread, 0);
+    }
+
+    #[test]
+    fn active_chat_does_not_count_unread() {
+        let db = Db::new();
+        let active = jid(ANNA);
+        let events = apply_at(
+            &db.conn,
+            WaEvent::Message(msg("1", NOW)),
+            Some(&active),
+            NOW,
+        )
+        .unwrap();
+        assert_eq!(notification(&events), None);
+        assert_eq!(db.chat(ANNA).unread, 0);
+    }
+
+    #[test]
+    fn old_history_does_not_notify() {
+        let db = Db::new();
+        let late = db.apply(WaEvent::Message(msg("late", NOW - 121)));
+        assert_eq!(notification(&late), None);
+        assert_eq!(
+            db.chat(ANNA).unread,
+            1,
+            "missed while offline, still unread"
+        );
+
+        let history = db.apply(WaEvent::History(msg("history", NOW)));
+        assert_eq!(history, vec![UiEvent::ChatsChanged(vec![jid(ANNA)])]);
+        assert_eq!(db.chat(ANNA).unread, 1);
+        assert_eq!(db.chat(ANNA).last_preview, "text history");
+    }
+
+    #[test]
+    fn history_sets_the_unread_count_once() {
+        let db = Db::new();
+        db.apply(upsert(3, NOW - 60));
+        db.apply(WaEvent::History(msg("1", NOW - 60)));
+        assert_eq!(db.chat(ANNA).unread, 3);
+
+        chats::mark_read(&db.conn, &jid(ANNA), NOW).unwrap();
+        db.apply(upsert(3, NOW - 60));
+        assert_eq!(
+            db.chat(ANNA).unread,
+            0,
+            "a later part must not undo reading"
+        );
+    }
+
+    #[test]
+    fn muted_chat_counts_but_does_not_notify_until_the_mute_ends() {
+        let db = Db::new();
+        let mute = |until| WaEvent::Muted {
+            chat: jid(ANNA),
+            until,
+        };
+        db.apply(mute(NOW + 60));
+        assert!(chats::list_at(&db.conn, NOW).unwrap().is_empty());
+        let events = db.apply(WaEvent::Message(msg("1", NOW)));
+        assert_eq!(notification(&events), None);
+        let chat = db.chat(ANNA);
+        assert_eq!((chat.unread, chat.muted), (1, true));
+
+        db.apply(mute(NOW));
+        assert!(!db.chat(ANNA).muted);
+        let events = db.apply(WaEvent::Message(msg("2", NOW)));
+        assert!(notification(&events).is_some());
+    }
+
+    #[test]
+    fn voice_note_notifies_with_placeholder_body() {
+        let db = Db::new();
+        let events = db.apply(WaEvent::Message(Message {
+            kind: MessageKind::VoiceNote { secs: 42 },
+            text: None,
+            ..msg("1", NOW)
+        }));
+        let (_, body) = notification(&events).unwrap();
+        assert_eq!(body, "🎤 Voice note (0:42) — open on phone");
+    }
+
+    #[test]
+    fn group_notification_says_who_wrote() {
+        let db = Db::new();
+        db.apply(name(GROUP, "Trip", true));
+        db.apply(name(ANNA, "Anna", false));
+        let events = db.apply(WaEvent::Message(Message {
+            chat: jid(GROUP),
+            ..msg("1", NOW)
+        }));
+        assert_eq!(notification(&events), Some(("Trip", "Anna: text 1")));
+        assert!(db.chat(GROUP).is_group);
+    }
+
+    #[test]
+    fn address_book_name_wins_and_a_name_alone_lists_no_chat() {
+        let db = Db::new();
+        let changed = vec![UiEvent::ChatsChanged(vec![jid(ANNA)])];
+        assert_eq!(db.apply(name(ANNA, "~anna~", false)), changed);
+        assert_eq!(db.apply(name(ANNA, "~anna~", false)), vec![]);
+        assert!(chats::list_at(&db.conn, NOW).unwrap().is_empty());
+
+        db.apply(WaEvent::Message(msg("1", NOW)));
+        assert_eq!(db.chat(ANNA).name, "~anna~");
+        db.apply(name(ANNA, "Anna Rossi", true));
+        assert_eq!(db.apply(name(ANNA, "~anna~", false)), vec![]);
+        assert_eq!(db.chat(ANNA).name, "Anna Rossi");
+    }
+
+    #[test]
+    fn ack_updates_status() {
+        let db = Db::new();
+        db.apply(WaEvent::Message(mine("1", Ack::Pending)));
+        let updated = vec![UiEvent::MessageUpdated {
+            chat: jid(ANNA),
+            id: "1".into(),
+        }];
+        assert_eq!(db.apply(ack("1", Ack::Read)), updated);
+        assert_eq!(db.message(ANNA, "1").status, Ack::Read);
+
+        assert_eq!(
+            db.apply(ack("1", Ack::Delivered)),
+            vec![],
+            "never goes back"
+        );
+        assert_eq!(db.message(ANNA, "1").status, Ack::Read);
+        assert_eq!(db.apply(ack("unknown", Ack::Read)), vec![]);
+    }
+
+    #[test]
+    fn reaction_added_and_removed() {
+        let db = Db::new();
+        db.apply(WaEvent::Message(msg("1", NOW)));
+        assert_eq!(db.apply(react("a@x", "👍")).len(), 1);
+        db.apply(react("b@x", "😂"));
+        db.apply(react("a@x", "❤️"));
+        let of = |who: &str, emoji: &str| (jid(who), emoji.to_string());
+        assert_eq!(
+            db.message(ANNA, "1").reactions,
+            vec![of("a@x", "❤️"), of("b@x", "😂")]
+        );
+        db.apply(react("a@x", ""));
+        assert_eq!(db.message(ANNA, "1").reactions, vec![of("b@x", "😂")]);
+        assert_eq!(db.apply(react("a@x", "")), vec![]);
+    }
+
+    #[test]
+    fn the_real_message_replaces_one_that_could_not_be_read() {
+        let db = Db::new();
+        let unreadable = Message {
+            kind: MessageKind::Unsupported {
+                type_name: UNDECRYPTABLE.into(),
+            },
+            text: None,
+            ..msg("1", NOW)
+        };
+        db.apply(WaEvent::Message(unreadable.clone()));
+        let events = db.apply(WaEvent::Message(msg("1", NOW)));
+        assert_eq!(
+            events,
+            vec![
+                UiEvent::MessageUpdated {
+                    chat: jid(ANNA),
+                    id: "1".into()
+                },
+                UiEvent::ChatsChanged(vec![jid(ANNA)])
+            ]
+        );
+        assert_eq!(db.message(ANNA, "1"), msg("1", NOW));
+        let chat = db.chat(ANNA);
+        assert_eq!((chat.unread, chat.last_preview.as_str()), (1, "text 1"));
+
+        assert_eq!(db.apply(WaEvent::Message(unreadable)), vec![]);
+        assert_eq!(db.message(ANNA, "1"), msg("1", NOW));
+    }
+
+    #[test]
+    fn chats_are_listed_newest_first() {
+        let db = Db::new();
+        db.apply(WaEvent::Message(msg("1", NOW - 10)));
+        db.apply(WaEvent::Message(Message {
+            chat: jid(GROUP),
+            ..msg("2", NOW)
+        }));
+        let listed = chats::list_at(&db.conn, NOW).unwrap();
+        let order: Vec<_> = listed.iter().map(|c| c.jid.0.as_str()).collect();
+        assert_eq!(order, [GROUP, ANNA]);
+    }
+
+    #[test]
+    fn pages_go_back_without_skipping_messages_of_the_same_second() {
+        let db = Db::new();
+        for (id, ts) in [("a", 1), ("b", 2), ("c", 2), ("d", 3)] {
+            db.apply(WaEvent::History(msg(id, ts)));
+        }
+        assert_eq!(db.ids(None, 2), ["b", "c", "d"]);
+        assert_eq!(db.ids(Some(2), 2), ["a"]);
+        assert_eq!(db.ids(Some(1), 2), Vec::<String>::new());
+    }
+
+    #[test]
+    fn many_events_can_share_one_transaction() {
+        let db = Db::new();
+        let tx = db.conn.unchecked_transaction().unwrap();
+        db.apply(WaEvent::Message(msg("1", NOW)));
+        db.apply(WaEvent::Message(msg("2", NOW)));
+        tx.rollback().unwrap();
+        assert!(chats::list_at(&db.conn, NOW).unwrap().is_empty());
+    }
+
+    #[test]
+    fn connection_events_pass_through() {
+        let db = Db::new();
+        assert_eq!(
+            db.apply(WaEvent::Connected),
+            vec![UiEvent::Connection(ConnState::Connected)]
+        );
+        assert_eq!(
+            db.apply(WaEvent::Qr("q".into())),
+            vec![UiEvent::Qr("q".into())]
+        );
+        assert_eq!(db.apply(WaEvent::LoggedOut), vec![UiEvent::LoggedOut]);
+    }
+}

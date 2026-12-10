@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet};
 
 use base64::{Engine, prelude::BASE64_STANDARD};
-use frigo_core::model::{Ack, Chat, Jid, Message, MessageKind};
+use frigo_core::model::{Ack, Chat, Jid, Message, MessageKind, UNDECRYPTABLE};
 use frigo_core::wa::WaEvent;
 use whatsapp_rust::Server;
 use whatsapp_rust::prelude::MessageExt;
@@ -351,10 +351,19 @@ impl Converter {
                 until: mute_end(end as i64),
             });
         }
-        for entry in &c.messages {
-            if let Some(web) = entry.message.as_option() {
-                self.history_message(web, &raw_chat, &chat, out);
-            }
+        let mut messages: Vec<_> = c
+            .messages
+            .iter()
+            .filter_map(|entry| entry.message.as_option())
+            .collect();
+        // Oldest first, so that messages sent in the same second are stored in the right order.
+        if let [first, .., last] = messages[..]
+            && first.message_timestamp > last.message_timestamp
+        {
+            messages.reverse();
+        }
+        for web in messages {
+            self.history_message(web, &raw_chat, &chat, out);
         }
     }
 
@@ -474,9 +483,6 @@ fn synced_sticker(from: &wa::StickerMetadata, favorite: Option<bool>) -> Option<
         last_used: from.last_sticker_sent_ts.unwrap_or(0),
     })
 }
-
-/// `type_name` of a message that could not be decrypted.
-pub const UNDECRYPTABLE: &str = "undecryptable";
 
 /// Status updates and channels are not part of this app.
 fn is_chat(jid: &LibJid) -> bool {
@@ -881,5 +887,42 @@ mod tests {
         );
         assert_eq!(out.events.len(), 4, "system notices are not messages");
         assert_eq!(out.sources.len(), 2);
+    }
+
+    #[test]
+    fn history_comes_out_oldest_first_whichever_way_it_is_sent() {
+        let entry = |id: &str, ts: u64| {
+            let mut web = wa::WebMessageInfo::default();
+            let key = web.key.get_or_insert_default();
+            key.id = Some(id.into());
+            key.from_me = Some(false);
+            web.message_timestamp = Some(ts);
+            web.message.get_or_insert_default().conversation = Some(id.into());
+            let mut entry = wa::HistorySyncMsg::default();
+            entry.message = MessageField::some(web);
+            entry
+        };
+        // "b" and "c" were sent in the same second: only their place in the list says which came first.
+        let oldest_first = [entry("a", 1), entry("b", 2), entry("c", 2)];
+        let newest_first = [entry("c", 2), entry("b", 2), entry("a", 1)];
+        for messages in [oldest_first, newest_first] {
+            let mut conversation = wa::Conversation::default();
+            conversation.id = PHONE.into();
+            conversation.messages = messages.into();
+            let mut sync = wa::HistorySync::default();
+            sync.conversations.push(conversation);
+
+            let out = Converter::default().history(&sync);
+
+            let ids: Vec<_> = out
+                .events
+                .iter()
+                .filter_map(|e| match e {
+                    WaEvent::History(m) => Some(m.id.as_str()),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(ids, ["a", "b", "c"]);
+        }
     }
 }
