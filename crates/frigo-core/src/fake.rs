@@ -2,6 +2,7 @@
 
 use std::path::Path;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use anyhow::{Result, bail};
 use async_trait::async_trait;
@@ -14,6 +15,11 @@ pub struct FakeWaClient {
     script: Vec<WaEvent>,
     /// Chat and text of every send; for media, the caption or else the path.
     pub sent: Mutex<Vec<(Jid, String)>>,
+    /// Ids of each call to `mark_read`.
+    pub read: Mutex<Vec<Vec<String>>>,
+    pub connects: AtomicU32,
+    ids: AtomicU32,
+    pub fail_sends: bool,
     pub fail_downloads: bool,
 }
 
@@ -21,38 +27,65 @@ impl FakeWaClient {
     pub fn new(script: Vec<WaEvent>) -> Self {
         Self {
             script,
-            sent: Mutex::new(Vec::new()),
+            sent: Mutex::default(),
+            read: Mutex::default(),
+            connects: AtomicU32::new(0),
+            ids: AtomicU32::new(0),
+            fail_sends: false,
             fail_downloads: false,
         }
     }
 
-    fn record(&self, chat: &Jid, text: String) -> String {
-        let mut sent = self.sent.lock().unwrap();
-        sent.push((chat.clone(), text));
-        format!("fake-{}", sent.len())
+    fn record(&self, chat: &Jid, text: String) -> Result<()> {
+        if self.fail_sends {
+            bail!("scripted send failure");
+        }
+        self.sent.lock().unwrap().push((chat.clone(), text));
+        Ok(())
     }
 }
 
 #[async_trait]
 impl WaClient for FakeWaClient {
     async fn connect(&self, events: Sender<WaEvent>) -> Result<()> {
+        self.connects.fetch_add(1, Ordering::SeqCst);
         for event in &self.script {
             events.send(event.clone()).await?;
         }
         Ok(())
     }
 
-    async fn send_text(&self, chat: &Jid, text: &str, _quoted: Option<&str>) -> Result<String> {
-        Ok(self.record(chat, text.to_string()))
+    fn me(&self) -> Option<Jid> {
+        Some(Jid("me@s.whatsapp.net".into()))
     }
 
-    async fn send_media(&self, chat: &Jid, path: &Path, caption: Option<&str>) -> Result<String> {
+    fn new_id(&self) -> Result<String> {
+        Ok(format!("fake-{}", self.ids.fetch_add(1, Ordering::SeqCst)))
+    }
+
+    async fn send_text(
+        &self,
+        chat: &Jid,
+        _id: &str,
+        text: &str,
+        _quoted: Option<&str>,
+    ) -> Result<()> {
+        self.record(chat, text.to_string())
+    }
+
+    async fn send_media(
+        &self,
+        chat: &Jid,
+        _id: &str,
+        path: &Path,
+        caption: Option<&str>,
+    ) -> Result<()> {
         let text = caption.map_or_else(|| path.display().to_string(), str::to_string);
-        Ok(self.record(chat, text))
+        self.record(chat, text)
     }
 
-    async fn send_sticker(&self, chat: &Jid, path: &Path) -> Result<String> {
-        Ok(self.record(chat, path.display().to_string()))
+    async fn send_sticker(&self, chat: &Jid, _id: &str, path: &Path) -> Result<()> {
+        self.record(chat, path.display().to_string())
     }
 
     async fn download_media(&self, _msg: &Message, dest: &Path) -> Result<()> {
@@ -62,7 +95,8 @@ impl WaClient for FakeWaClient {
         Ok(std::fs::write(dest, b"fake media")?)
     }
 
-    async fn mark_read(&self, _chat: &Jid, _ids: &[String]) -> Result<()> {
+    async fn mark_read(&self, _chat: &Jid, ids: &[String]) -> Result<()> {
+        self.read.lock().unwrap().push(ids.to_vec());
         Ok(())
     }
 
@@ -88,8 +122,9 @@ mod tests {
 
         fake.connect(tx).await.unwrap();
         let me = Jid("me@s.whatsapp.net".into());
-        let first = fake.send_text(&me, "hello", None).await.unwrap();
-        let second = fake.send_text(&me, "again", None).await.unwrap();
+        let (first, second) = (fake.new_id().unwrap(), fake.new_id().unwrap());
+        fake.send_text(&me, &first, "hello", None).await.unwrap();
+        fake.send_text(&me, &second, "again", None).await.unwrap();
 
         assert_eq!(rx.recv().await, Some(script[0].clone()));
         assert_eq!(rx.recv().await, Some(script[1].clone()));

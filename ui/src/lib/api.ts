@@ -1,0 +1,81 @@
+// The app's commands and events. Types mirror the Rust ones they come from.
+import { invoke } from '@tauri-apps/api/core'
+import { listen } from '@tauri-apps/api/event'
+
+export type Jid = string
+
+export interface Chat {
+  jid: Jid
+  name: string
+  is_group: boolean
+  unread: number
+  /** Unix seconds. */
+  last_ts: number
+  last_preview: string
+  muted: boolean
+}
+
+export type MessageKind =
+  | { type: 'text' | 'image' | 'video' | 'sticker' | 'audio' }
+  | { type: 'document'; file_name: string }
+  | { type: 'voice_note'; secs: number }
+  | { type: 'call'; video: boolean; missed: boolean }
+  | { type: 'unsupported'; type_name: string }
+
+export interface Media {
+  mime: string
+  size: number
+  local_path: string | null
+  state: 'not_downloaded' | 'downloading' | 'ready' | 'failed'
+}
+
+export interface Message {
+  id: string
+  chat: Jid
+  sender: Jid
+  from_me: boolean
+  ts: number
+  kind: MessageKind
+  text: string | null
+  quoted_id: string | null
+  media: Media | null
+  status: 'failed' | 'pending' | 'sent' | 'delivered' | 'read'
+  reactions: [Jid, string][]
+}
+
+export interface MessageView extends Message {
+  sender_name: string
+  /** The text to show: body, caption or placeholder. */
+  display: string
+  quoted: { from_me: boolean; sender_name: string; display: string } | null
+}
+
+export type UiEvent =
+  | { type: 'chats_changed'; data: Jid[] }
+  | { type: 'new_message'; data: Message }
+  | { type: 'message_updated'; data: { chat: Jid; id: string } }
+  | { type: 'qr'; data: string }
+  | { type: 'connection'; data: { state: 'connected' } | { state: 'disconnected'; reason: string; retry: boolean } }
+  | { type: 'logged_out' }
+  | { type: 'notify'; data: { chat: Jid; title: string; body: string } }
+
+export const onEvent = (handle: (event: UiEvent) => void) =>
+  listen<UiEvent>('ui-event', (e) => handle(e.payload))
+
+/** The last QR code or connection change, which may have come before this window was listening. */
+export const getStatus = () => invoke<UiEvent | null>('get_status')
+export const reconnect = () => invoke<void>('reconnect')
+export const logout = () => invoke<void>('logout')
+export const listChats = () => invoke<Chat[]>('list_chats')
+export const getMessages = (chat: Jid, beforeTs: number | null, limit: number) =>
+  invoke<MessageView[]>('get_messages', { chat, beforeTs, limit })
+export const getMessage = (chat: Jid, id: string) => invoke<MessageView | null>('get_message', { chat, id })
+export const openChat = (chat: Jid) => invoke<void>('open_chat', { chat })
+export const closeChat = () => invoke<void>('close_chat')
+export const sendText = (chat: Jid, text: string, quoted: string | null) =>
+  invoke<MessageView>('send_text', { chat, text, quoted })
+export const sendFile = (chat: Jid, path: string, caption: string | null) =>
+  invoke<MessageView>('send_file', { chat, path, caption })
+export const downloadMedia = (chat: Jid, id: string) => invoke<string>('download_media', { chat, id })
+/** An empty emoji takes the reaction back. */
+export const react = (chat: Jid, id: string, emoji: string) => invoke<void>('react', { chat, id, emoji })

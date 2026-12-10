@@ -58,10 +58,12 @@ pub struct MediaRef {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Ack {
-    Pending,
-    Sent,
-    Delivered,
-    Read,
+    /// Could not be sent. The numbers are stored in the database.
+    Failed = -1,
+    Pending = 0,
+    Sent = 1,
+    Delivered = 2,
+    Read = 3,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

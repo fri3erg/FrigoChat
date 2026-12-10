@@ -1,0 +1,910 @@
+//! Keeps WhatsApp, the database and the interface in step. Knows nothing about windows, so it can be tested
+//! without one.
+
+use std::collections::{HashSet, VecDeque};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
+
+use anyhow::{Context, Result, bail, ensure};
+use frigo_core::db::views::{self, MessageView};
+use frigo_core::db::{self, chats, messages};
+use frigo_core::media::outgoing;
+use frigo_core::model::{Ack, Chat, Jid, MediaRef, MediaState, Message, MessageKind};
+use frigo_core::sync::{self, ConnState, UiEvent};
+use frigo_core::unix_now;
+use frigo_core::wa::{WaClient, WaEvent};
+use rusqlite::{Connection, ErrorCode};
+use tokio::sync::mpsc::Receiver;
+use tokio::sync::{Notify, Semaphore};
+
+const EVENTS_PER_TRANSACTION: usize = 200;
+const PARALLEL_DOWNLOADS: usize = 4;
+const FIRST_RETRY: Duration = Duration::from_secs(5);
+const LAST_RETRY: Duration = Duration::from_secs(300);
+
+pub struct Runtime {
+    client: Arc<dyn WaClient>,
+    media_dir: PathBuf,
+    ui: Box<dyn Fn(UiEvent) + Send + Sync>,
+    /// Separate connections, so the interface never waits for a large sync to be stored.
+    writer: Mutex<Connection>,
+    reader: Mutex<Connection>,
+    screen: Mutex<Screen>,
+    status: Mutex<Option<UiEvent>>,
+    outbox: Mutex<VecDeque<Message>>,
+    sending: tokio::sync::Mutex<()>,
+    downloading: Mutex<HashSet<(Jid, String)>>,
+    download_slots: Semaphore,
+    retry_now: Notify,
+}
+
+#[derive(Default)]
+struct Screen {
+    open_chat: Option<Jid>,
+    focused: bool,
+}
+
+impl Screen {
+    /// The chat the user is looking at.
+    fn active(&self) -> Option<&Jid> {
+        self.open_chat.as_ref().filter(|_| self.focused)
+    }
+}
+
+impl Runtime {
+    /// `ui` receives everything the interface must react to.
+    pub fn new(
+        client: Arc<dyn WaClient>,
+        db_path: &Path,
+        media_dir: PathBuf,
+        ui: impl Fn(UiEvent) + Send + Sync + 'static,
+    ) -> Result<Arc<Self>> {
+        let writer = db::open(db_path)?;
+        messages::recover(&writer)?;
+        Ok(Arc::new(Self {
+            client,
+            media_dir,
+            ui: Box::new(ui),
+            writer: Mutex::new(writer),
+            reader: Mutex::new(db::open(db_path)?),
+            screen: Mutex::default(),
+            status: Mutex::default(),
+            outbox: Mutex::default(),
+            sending: tokio::sync::Mutex::default(),
+            downloading: Mutex::default(),
+            download_slots: Semaphore::new(PARALLEL_DOWNLOADS),
+            retry_now: Notify::new(),
+        }))
+    }
+
+    // Connection
+
+    /// Stays connected for as long as the app runs.
+    pub async fn run(self: Arc<Self>) {
+        let mut wait = FIRST_RETRY;
+        loop {
+            let started = Instant::now();
+            let retry = self.session().await;
+            if started.elapsed() > LAST_RETRY {
+                wait = FIRST_RETRY;
+            }
+            if retry {
+                // Runs out normally, or the user is impatient.
+                let _ = tokio::time::timeout(wait, self.retry_now.notified()).await;
+            } else {
+                self.retry_now.notified().await;
+            }
+            wait = (wait * 2).min(LAST_RETRY);
+        }
+    }
+
+    /// Ends the wait before the next attempt to connect.
+    pub fn reconnect(&self) {
+        self.retry_now.notify_one();
+    }
+
+    /// Connects, and stores what arrives until the connection ends for good. Returns whether to try again.
+    async fn session(self: &Arc<Self>) -> bool {
+        let (tx, rx) = tokio::sync::mpsc::channel(EVENTS_PER_TRANSACTION);
+        let (connected, retry) = tokio::join!(self.client.connect(tx), self.receive(rx));
+        if let Err(e) = connected {
+            tracing::error!("could not connect: {e:#}");
+            self.announce(vec![UiEvent::Connection(ConnState::Disconnected {
+                reason: format!("{e:#}"),
+                retry: true,
+            })]);
+            return true;
+        }
+        retry
+    }
+
+    async fn receive(self: &Arc<Self>, mut events: Receiver<WaEvent>) -> bool {
+        let mut retry = true;
+        while let Some(first) = events.recv().await {
+            let mut batch = vec![first];
+            while batch.len() < EVENTS_PER_TRANSACTION
+                && let Ok(event) = events.try_recv()
+            {
+                batch.push(event);
+            }
+            for event in &batch {
+                if let WaEvent::Disconnected { retry: r, .. } = event {
+                    retry = *r;
+                }
+            }
+            // WhatsApp delivers each message once, so never drop one because the disk is busy or full.
+            let changes = loop {
+                match self.store(&batch) {
+                    Ok(changes) => break changes,
+                    Err(e) => tracing::error!("could not store messages, trying again: {e:#}"),
+                }
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            };
+            self.announce(changes);
+        }
+        retry
+    }
+
+    fn store(&self, batch: &[WaEvent]) -> Result<Vec<UiEvent>> {
+        let active = lock(&self.screen).active().cloned();
+        let conn = lock(&self.writer);
+        let tx = conn.unchecked_transaction()?;
+        let mut changes = Vec::new();
+        for event in batch {
+            match sync::apply(&tx, event.clone(), active.as_ref()) {
+                Ok(new) => changes.extend(new),
+                Err(e) if is_temporary(&e) => return Err(e),
+                Err(e) => tracing::error!("skipped an event that cannot be stored: {e:#}"),
+            }
+        }
+        tx.commit()?;
+        Ok(changes)
+    }
+
+    /// Passes changes on to the interface, and tells WhatsApp about messages read on arrival.
+    fn announce(&self, changes: Vec<UiEvent>) {
+        let active = lock(&self.screen).active().cloned();
+        let mut read = Vec::new();
+        for change in merge(changes) {
+            match &change {
+                UiEvent::NewMessage(m) if !m.from_me && Some(&m.chat) == active.as_ref() => {
+                    read.push(m.id.clone());
+                }
+                UiEvent::Qr(_) | UiEvent::Connection(_) | UiEvent::LoggedOut => {
+                    *lock(&self.status) = Some(change.clone());
+                }
+                _ => {}
+            }
+            (self.ui)(change);
+        }
+        if let Some(chat) = active {
+            self.tell_read(chat, read);
+        }
+    }
+
+    /// Applies something the user did, and shows it.
+    fn apply(&self, event: WaEvent) -> Result<()> {
+        let changes = sync::apply(&lock(&self.writer), event, None)?;
+        self.announce(changes);
+        Ok(())
+    }
+
+    /// The last QR code or connection change, for a window that was not there to receive it.
+    pub fn status(&self) -> Option<UiEvent> {
+        lock(&self.status).clone()
+    }
+
+    pub async fn logout(&self) -> Result<()> {
+        self.client.logout().await
+    }
+
+    // Reading
+
+    pub fn chats(&self) -> Result<Vec<Chat>> {
+        chats::list(&lock(&self.reader))
+    }
+
+    pub fn messages(
+        &self,
+        chat: &Jid,
+        before_ts: Option<i64>,
+        limit: u32,
+    ) -> Result<Vec<MessageView>> {
+        views::page(&lock(&self.reader), chat, before_ts, limit)
+    }
+
+    pub fn message(&self, chat: &Jid, id: &str) -> Result<Option<MessageView>> {
+        let conn = lock(&self.reader);
+        messages::get(&conn, chat, id)?
+            .map(|m| views::view(&conn, m))
+            .transpose()
+    }
+
+    /// `None` closes the open chat.
+    pub fn open_chat(&self, chat: Option<Jid>) -> Result<()> {
+        lock(&self.screen).open_chat = chat;
+        self.read_active_chat()
+    }
+
+    /// Whether the window is in front. Messages count as read only while it is.
+    pub fn set_focused(&self, focused: bool) -> Result<()> {
+        lock(&self.screen).focused = focused;
+        self.read_active_chat()
+    }
+
+    fn read_active_chat(&self) -> Result<()> {
+        let Some(chat) = lock(&self.screen).active().cloned() else {
+            return Ok(());
+        };
+        let ids = {
+            let conn = lock(&self.writer);
+            let tx = conn.unchecked_transaction()?;
+            let ids = chats::read_all(&tx, &chat)?;
+            tx.commit()?;
+            ids
+        };
+        if !ids.is_empty() {
+            (self.ui)(UiEvent::ChatsChanged(vec![chat.clone()]));
+            self.tell_read(chat, ids);
+        }
+        Ok(())
+    }
+
+    fn tell_read(&self, chat: Jid, ids: Vec<String>) {
+        if ids.is_empty() {
+            return;
+        }
+        let client = self.client.clone();
+        tokio::spawn(async move {
+            if let Err(e) = client.mark_read(&chat, &ids).await {
+                tracing::warn!("could not mark messages as read: {e:#}");
+            }
+        });
+    }
+
+    // Sending
+
+    /// Stores the message and returns at once; its status changes when WhatsApp has it.
+    pub fn send_text(
+        self: &Arc<Self>,
+        chat: &Jid,
+        text: &str,
+        quoted: Option<String>,
+    ) -> Result<MessageView> {
+        ensure!(!text.trim().is_empty(), "the message is empty");
+        let mut message = self.draft(chat, MessageKind::Text)?;
+        message.text = Some(text.into());
+        message.quoted_id = quoted;
+        let view = self.queue(message.clone())?;
+        // One at a time, in the order they were written.
+        lock(&self.outbox).push_back(message);
+        let this = self.clone();
+        tokio::spawn(async move {
+            let _turn = this.sending.lock().await;
+            let next = lock(&this.outbox).pop_front();
+            if let Some(m) = next {
+                let text = m.text.as_deref().unwrap_or_default();
+                let quoted = m.quoted_id.as_deref();
+                let sent = this.client.send_text(&m.chat, &m.id, text, quoted).await;
+                this.finish_send(&m, sent);
+            }
+        });
+        Ok(view)
+    }
+
+    /// Like [`Self::send_text`], for a file.
+    pub async fn send_file(
+        self: &Arc<Self>,
+        chat: &Jid,
+        path: &Path,
+        caption: Option<&str>,
+    ) -> Result<MessageView> {
+        let file = tokio::fs::metadata(path)
+            .await
+            .with_context(|| format!("cannot read {}", path.display()))?;
+        ensure!(file.is_file(), "{} is not a file", path.display());
+        let (kind, mime) = outgoing(path);
+        let mut message = self.draft(chat, kind)?;
+        message.text = caption.filter(|c| !c.trim().is_empty()).map(str::to_string);
+        message.media = Some(MediaRef {
+            mime,
+            size: file.len(),
+            local_path: None,
+            state: MediaState::Ready,
+        });
+        let mut kept = path.to_path_buf();
+        if !matches!(message.kind, MessageKind::Document { .. }) {
+            // Shown in the chat from here on, even if the original is moved or deleted.
+            kept = media_path(&self.media_dir, &message);
+            create_parent(&kept).await?;
+            tokio::fs::copy(path, &kept).await?;
+        }
+        if let Some(media) = &mut message.media {
+            media.local_path = Some(kept.to_string_lossy().into_owned());
+        }
+        let view = self.queue(message.clone())?;
+        let this = self.clone();
+        tokio::spawn(async move {
+            let caption = message.text.as_deref();
+            let sent = this
+                .client
+                .send_media(&message.chat, &message.id, &kept, caption)
+                .await;
+            this.finish_send(&message, sent);
+        });
+        Ok(view)
+    }
+
+    fn draft(&self, chat: &Jid, kind: MessageKind) -> Result<Message> {
+        Ok(Message {
+            id: self.client.new_id()?,
+            chat: chat.clone(),
+            sender: self.client.me().context("not linked to WhatsApp yet")?,
+            from_me: true,
+            ts: unix_now(),
+            kind,
+            text: None,
+            quoted_id: None,
+            media: None,
+            status: Ack::Pending,
+            reactions: Vec::new(),
+        })
+    }
+
+    fn queue(&self, message: Message) -> Result<MessageView> {
+        let (chat, id) = (message.chat.clone(), message.id.clone());
+        self.apply(WaEvent::Message(message))?;
+        self.message(&chat, &id)?
+            .context("the message was not stored")
+    }
+
+    fn finish_send(&self, message: &Message, sent: Result<()>) {
+        let (chat, id) = (message.chat.clone(), message.id.clone());
+        let stored = match sent {
+            Ok(()) => self.apply(WaEvent::Ack {
+                chat,
+                id,
+                status: Ack::Sent,
+            }),
+            Err(e) => {
+                tracing::warn!("a message was not sent: {e:#}");
+                let failed = messages::set_failed(&lock(&self.writer), &chat, &id);
+                failed.map(|_| (self.ui)(UiEvent::MessageUpdated { chat, id }))
+            }
+        };
+        if let Err(e) = stored {
+            tracing::error!("could not update a sent message: {e:#}");
+        }
+    }
+
+    /// An empty `emoji` takes the reaction back.
+    pub async fn react(&self, chat: &Jid, id: &str, emoji: &str) -> Result<()> {
+        let from = self.client.me().context("not linked to WhatsApp yet")?;
+        self.client.react(chat, id, emoji).await?;
+        self.apply(WaEvent::Reaction {
+            chat: chat.clone(),
+            id: id.into(),
+            from,
+            emoji: emoji.into(),
+        })
+    }
+
+    // Media
+
+    /// Returns the file of a message, fetching it if needed.
+    pub async fn download(&self, chat: &Jid, id: &str) -> Result<PathBuf> {
+        let message = messages::get(&lock(&self.reader), chat, id)?.context("no such message")?;
+        let media = message.media.as_ref().context("this message has no file")?;
+        if let (MediaState::Ready, Some(path)) = (media.state, &media.local_path)
+            && Path::new(path).is_file()
+        {
+            return Ok(path.into());
+        }
+        let key = (chat.clone(), id.to_string());
+        if !lock(&self.downloading).insert(key.clone()) {
+            bail!("already downloading");
+        }
+        let result = self.fetch(&message).await;
+        lock(&self.downloading).remove(&key);
+        let (state, path) = match &result {
+            Ok(path) => (MediaState::Ready, path.to_str()),
+            Err(_) => (MediaState::Failed, None),
+        };
+        self.set_media(&message, state, path)?;
+        result
+    }
+
+    async fn fetch(&self, message: &Message) -> Result<PathBuf> {
+        self.set_media(message, MediaState::Downloading, None)?;
+        let _slot = self.download_slots.acquire().await?;
+        let path = media_path(&self.media_dir, message);
+        create_parent(&path).await?;
+        self.client.download_media(message, &path).await?;
+        mark_as_downloaded(&path);
+        Ok(path)
+    }
+
+    fn set_media(&self, message: &Message, state: MediaState, path: Option<&str>) -> Result<()> {
+        let (chat, id) = (message.chat.clone(), message.id.clone());
+        messages::set_media(&lock(&self.writer), &chat, &id, state, path)?;
+        (self.ui)(UiEvent::MessageUpdated { chat, id });
+        Ok(())
+    }
+}
+
+/// Combines the list refreshes of a batch into one, and drops repeated updates of one message.
+fn merge(changes: Vec<UiEvent>) -> Vec<UiEvent> {
+    let mut merged = Vec::new();
+    let mut chats = Vec::new();
+    let (mut seen_chats, mut seen_messages) = (HashSet::new(), HashSet::new());
+    for change in changes {
+        match change {
+            UiEvent::ChatsChanged(jids) => {
+                chats.extend(jids.into_iter().filter(|j| seen_chats.insert(j.clone())));
+            }
+            UiEvent::MessageUpdated { chat, id } => {
+                if seen_messages.insert((chat.clone(), id.clone())) {
+                    merged.push(UiEvent::MessageUpdated { chat, id });
+                }
+            }
+            other => merged.push(other),
+        }
+    }
+    if !chats.is_empty() {
+        merged.push(UiEvent::ChatsChanged(chats));
+    }
+    merged
+}
+
+/// Whether storing the same thing again later can work.
+fn is_temporary(e: &anyhow::Error) -> bool {
+    matches!(
+        e.downcast_ref::<rusqlite::Error>()
+            .and_then(rusqlite::Error::sqlite_error_code),
+        Some(
+            ErrorCode::DatabaseBusy
+                | ErrorCode::DatabaseLocked
+                | ErrorCode::DiskFull
+                | ErrorCode::SystemIoFailure
+                | ErrorCode::OutOfMemory
+        )
+    )
+}
+
+/// Where the file of a message is kept: `<chat>/<id>.<type>`, or `<chat>/<id>-<name>` for documents.
+/// Senders choose the ids and names, so both are cleaned.
+fn media_path(dir: &Path, message: &Message) -> PathBuf {
+    let mut file = clean(&message.id);
+    match &message.kind {
+        MessageKind::Document { file_name } => {
+            file.push('-');
+            file.push_str(&clean(file_name));
+        }
+        _ => {
+            let mime = message.media.as_ref().map_or("", |m| &m.mime);
+            file.push_str(match mime.split(';').next().unwrap_or_default().trim() {
+                "image/jpeg" => ".jpg",
+                "image/png" => ".png",
+                "image/webp" => ".webp",
+                "image/gif" => ".gif",
+                "video/mp4" => ".mp4",
+                _ => ".bin",
+            });
+        }
+    }
+    dir.join(clean(&message.chat.0)).join(file)
+}
+
+/// Keeps letters, digits and harmless punctuation, and at most the last 80 characters (the file type is at
+/// the end).
+fn clean(name: &str) -> String {
+    let safe: Vec<char> = name
+        .trim_end_matches(['.', ' '])
+        .chars()
+        .map(|c| match c {
+            '.' | '-' | '_' | ' ' | '(' | ')' => c,
+            c if c.is_alphanumeric() => c,
+            _ => '_',
+        })
+        .collect();
+    safe[safe.len().saturating_sub(80)..].iter().collect()
+}
+
+async fn create_parent(path: &Path) -> Result<()> {
+    if let Some(parent) = path.parent() {
+        tokio::fs::create_dir_all(parent).await?;
+    }
+    Ok(())
+}
+
+/// Adds the mark browsers give to downloads, so Windows and Office are careful when opening the file.
+fn mark_as_downloaded(path: &Path) {
+    let mut stream = path.as_os_str().to_owned();
+    stream.push(":Zone.Identifier");
+    if let Err(e) = std::fs::write(stream, "[ZoneTransfer]\r\nZoneId=3\r\n") {
+        tracing::warn!("could not mark a download as coming from the internet: {e}");
+    }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use frigo_core::fake::FakeWaClient;
+    use frigo_core::model::{MediaRef, MessageKind};
+    use tokio::sync::mpsc::UnboundedReceiver;
+
+    use super::*;
+
+    const ANNA: &str = "391@s.whatsapp.net";
+
+    struct App {
+        runtime: Arc<Runtime>,
+        fake: Arc<FakeWaClient>,
+        events: UnboundedReceiver<UiEvent>,
+        dir: tempfile::TempDir,
+    }
+
+    impl App {
+        fn new(fake: FakeWaClient) -> Self {
+            Self::in_dir(fake, tempfile::tempdir().unwrap())
+        }
+
+        fn in_dir(fake: FakeWaClient, dir: tempfile::TempDir) -> Self {
+            let fake = Arc::new(fake);
+            let (tx, events) = tokio::sync::mpsc::unbounded_channel();
+            let ui = move |ev| {
+                let _ = tx.send(ev);
+            };
+            let runtime = Runtime::new(
+                fake.clone(),
+                &dir.path().join("t.db"),
+                dir.path().join("media"),
+                ui,
+            )
+            .unwrap();
+            Self {
+                runtime,
+                fake,
+                events,
+                dir,
+            }
+        }
+
+        /// Reads events until one matches.
+        async fn until(&mut self, wanted: impl Fn(&UiEvent) -> bool) {
+            let found = async {
+                loop {
+                    let ev = self.events.recv().await.expect("the runtime is alive");
+                    if wanted(&ev) {
+                        return;
+                    }
+                }
+            };
+            tokio::time::timeout(Duration::from_secs(5), found)
+                .await
+                .expect("the event never came");
+        }
+
+        async fn until_updated(&mut self, id: &str) {
+            self.until(|e| matches!(e, UiEvent::MessageUpdated { id: i, .. } if i == id))
+                .await;
+        }
+
+        fn message(&self, id: &str) -> Message {
+            self.runtime.message(&anna(), id).unwrap().unwrap().message
+        }
+    }
+
+    fn anna() -> Jid {
+        Jid(ANNA.into())
+    }
+
+    fn msg(id: &str) -> Message {
+        Message {
+            id: id.into(),
+            chat: anna(),
+            sender: anna(),
+            from_me: false,
+            ts: unix_now(),
+            kind: MessageKind::Text,
+            text: Some(format!("text {id}")),
+            quoted_id: None,
+            media: None,
+            status: Ack::Delivered,
+            reactions: vec![],
+        }
+    }
+
+    fn pdf(id: &str, file_name: &str) -> Message {
+        Message {
+            kind: MessageKind::Document {
+                file_name: file_name.into(),
+            },
+            media: Some(MediaRef {
+                mime: "application/pdf".into(),
+                size: 10,
+                local_path: None,
+                state: MediaState::NotDownloaded,
+            }),
+            ..msg(id)
+        }
+    }
+
+    fn incoming(messages: Vec<Message>) -> FakeWaClient {
+        FakeWaClient::new(messages.into_iter().map(WaEvent::Message).collect())
+    }
+
+    #[tokio::test]
+    async fn send_text_inserts_pending_then_sent() {
+        let mut app = App::new(FakeWaClient::new(vec![]));
+        let sent = app.runtime.send_text(&anna(), "hello", None).unwrap();
+        assert_eq!(sent.message.status, Ack::Pending);
+        assert_eq!(app.message(&sent.message.id).status, Ack::Pending);
+        assert_eq!(app.runtime.chats().unwrap()[0].last_preview, "hello");
+
+        app.until_updated(&sent.message.id).await;
+        assert_eq!(app.message(&sent.message.id).status, Ack::Sent);
+        assert_eq!(
+            *app.fake.sent.lock().unwrap(),
+            vec![(anna(), "hello".into())]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_send_that_fails_is_marked() {
+        let mut fake = FakeWaClient::new(vec![]);
+        fake.fail_sends = true;
+        let mut app = App::new(fake);
+        let id = app
+            .runtime
+            .send_text(&anna(), "hello", None)
+            .unwrap()
+            .message
+            .id;
+        app.until_updated(&id).await;
+        assert_eq!(app.message(&id).status, Ack::Failed);
+    }
+
+    #[tokio::test]
+    async fn texts_go_out_in_the_order_they_were_written() {
+        let mut app = App::new(FakeWaClient::new(vec![]));
+        let mut last = String::new();
+        for i in 0..20 {
+            let sent = app.runtime.send_text(&anna(), &i.to_string(), None);
+            last = sent.unwrap().message.id;
+        }
+        app.until_updated(&last).await;
+        let sent = app.fake.sent.lock().unwrap();
+        let texts: Vec<_> = sent
+            .iter()
+            .map(|(_, t)| t.parse::<i32>().unwrap())
+            .collect();
+        assert_eq!(texts, (0..20).collect::<Vec<_>>());
+    }
+
+    #[tokio::test]
+    async fn a_photo_is_kept_so_it_can_be_shown_later() {
+        let mut app = App::new(FakeWaClient::new(vec![]));
+        let original = app.dir.path().join("photo.jpg");
+        std::fs::write(&original, b"jpeg").unwrap();
+        let sent = app
+            .runtime
+            .send_file(&anna(), &original, Some("look"))
+            .await
+            .unwrap()
+            .message;
+        assert_eq!(sent.kind, MessageKind::Image);
+        assert_eq!(sent.text.as_deref(), Some("look"));
+        app.until_updated(&sent.id).await;
+
+        std::fs::remove_file(&original).unwrap();
+        let media = app.message(&sent.id).media.unwrap();
+        assert_eq!(media.state, MediaState::Ready);
+        assert_eq!(std::fs::read(media.local_path.unwrap()).unwrap(), b"jpeg");
+    }
+
+    #[tokio::test]
+    async fn a_missing_file_is_refused_before_anything_is_stored() {
+        let app = App::new(FakeWaClient::new(vec![]));
+        let missing = app.dir.path().join("missing.pdf");
+        assert!(
+            app.runtime
+                .send_file(&anna(), &missing, None)
+                .await
+                .is_err()
+        );
+        assert!(app.runtime.chats().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn media_download_failure_marks_failed() {
+        let mut fake = incoming(vec![pdf("1", "a.pdf")]);
+        fake.fail_downloads = true;
+        let app = App::new(fake);
+        app.runtime.session().await;
+
+        assert!(app.runtime.download(&anna(), "1").await.is_err());
+        assert_eq!(app.message("1").media.unwrap().state, MediaState::Failed);
+    }
+
+    #[tokio::test]
+    async fn a_file_is_downloaded_once() {
+        let app = App::new(incoming(vec![pdf("1", "a.pdf")]));
+        app.runtime.session().await;
+
+        let path = app.runtime.download(&anna(), "1").await.unwrap();
+        let media = app.message("1").media.unwrap();
+        assert_eq!(media.state, MediaState::Ready);
+        assert_eq!(media.local_path.as_deref(), path.to_str());
+        assert!(path.ends_with("1-a.pdf"));
+
+        std::fs::write(&path, b"changed").unwrap();
+        app.runtime.download(&anna(), "1").await.unwrap();
+        assert_eq!(
+            std::fs::read(&path).unwrap(),
+            b"changed",
+            "not fetched again"
+        );
+
+        std::fs::remove_file(&path).unwrap();
+        app.runtime.download(&anna(), "1").await.unwrap();
+        assert!(path.exists(), "fetched again once the file is gone");
+    }
+
+    #[test]
+    fn names_chosen_by_strangers_stay_inside_the_media_folder() {
+        let dir = Path::new("media");
+        for (id, name) in [
+            ("../../x", "..\\..\\evil.exe"),
+            ("C:", "C:\\Windows\\a.dll"),
+            ("a", "con"),
+            ("a", "a.pdf:hidden"),
+            ("a", "trailing. . "),
+            ("a", &"x".repeat(500)),
+        ] {
+            let path = media_path(dir, &pdf(id, name));
+            let file = path.file_name().unwrap().to_str().unwrap();
+            assert_eq!(path.parent(), Some(&*dir.join("391_s.whatsapp.net")));
+            assert!(!file.contains([':', '\\', '/']), "{file}");
+            assert!(!file.ends_with(['.', ' ']), "{file}");
+            assert!(file.len() < 200, "{file}");
+        }
+        let photo = Message {
+            kind: MessageKind::Image,
+            media: Some(MediaRef {
+                mime: "image/jpeg".into(),
+                ..pdf("1", "").media.unwrap()
+            }),
+            ..msg("3EB0")
+        };
+        assert!(media_path(dir, &photo).ends_with("3EB0.jpg"));
+    }
+
+    #[tokio::test]
+    async fn list_chats_works_before_connect() {
+        let app = App::new(incoming(vec![msg("1")]));
+        app.runtime.session().await;
+        let dir = app.dir;
+        drop((app.runtime, app.fake));
+
+        let app = App::in_dir(FakeWaClient::new(vec![]), dir);
+        assert_eq!(app.runtime.chats().unwrap()[0].last_preview, "text 1");
+        assert_eq!(app.runtime.status(), None);
+    }
+
+    #[tokio::test]
+    async fn work_cut_short_by_closing_the_app_is_not_left_hanging() {
+        let app = App::new(FakeWaClient::new(vec![]));
+        let dir = app.dir;
+        let conn = frigo_core::db::open(&dir.path().join("t.db")).unwrap();
+        let mut sending = msg("sending");
+        (sending.from_me, sending.status) = (true, Ack::Pending);
+        let mut loading = pdf("loading", "a.pdf");
+        loading.media.as_mut().unwrap().state = MediaState::Downloading;
+        for m in [sending, loading] {
+            sync::apply(&conn, WaEvent::Message(m), None).unwrap();
+        }
+        drop(app.runtime);
+
+        let app = App::in_dir(FakeWaClient::new(vec![]), dir);
+        assert_eq!(app.message("sending").status, Ack::Failed);
+        let media = app.message("loading").media.unwrap();
+        assert_eq!(media.state, MediaState::NotDownloaded);
+    }
+
+    #[tokio::test]
+    async fn opening_a_chat_marks_it_read_here_and_on_the_phone() {
+        let mut app = App::new(incoming(vec![msg("1"), msg("2")]));
+        app.runtime.session().await;
+        assert_eq!(app.runtime.chats().unwrap()[0].unread, 2);
+
+        app.runtime.set_focused(true).unwrap();
+        app.runtime.open_chat(Some(anna())).unwrap();
+        assert_eq!(app.runtime.chats().unwrap()[0].unread, 0);
+        app.until(|e| *e == UiEvent::ChatsChanged(vec![anna()]))
+            .await;
+        tokio::task::yield_now().await;
+        let mut read = app.fake.read.lock().unwrap().concat();
+        read.sort();
+        assert_eq!(read, ["1", "2"]);
+    }
+
+    #[tokio::test]
+    async fn the_open_chat_is_read_only_while_the_window_is_in_front() {
+        let app = App::new(incoming(vec![msg("1")]));
+        app.runtime.open_chat(Some(anna())).unwrap();
+        app.runtime.session().await;
+        tokio::task::yield_now().await;
+        assert_eq!(app.runtime.chats().unwrap()[0].unread, 1);
+        assert!(app.fake.read.lock().unwrap().is_empty());
+
+        app.runtime.set_focused(true).unwrap();
+        tokio::task::yield_now().await;
+        assert_eq!(app.runtime.chats().unwrap()[0].unread, 0);
+        assert_eq!(app.fake.read.lock().unwrap().concat(), ["1"]);
+    }
+
+    #[tokio::test]
+    async fn a_message_arriving_in_the_chat_on_screen_is_read_at_once() {
+        let app = App::new(incoming(vec![msg("1")]));
+        app.runtime.set_focused(true).unwrap();
+        app.runtime.open_chat(Some(anna())).unwrap();
+        app.runtime.session().await;
+        tokio::task::yield_now().await;
+        assert_eq!(app.runtime.chats().unwrap()[0].unread, 0);
+        assert_eq!(app.fake.read.lock().unwrap().concat(), ["1"]);
+    }
+
+    #[tokio::test]
+    async fn my_reaction_shows_at_once() {
+        let app = App::new(incoming(vec![msg("1")]));
+        app.runtime.session().await;
+        app.runtime.react(&anna(), "1", "👍").await.unwrap();
+        let me = app.fake.me().unwrap();
+        assert_eq!(app.message("1").reactions, vec![(me, "👍".into())]);
+    }
+
+    #[tokio::test]
+    async fn the_list_is_refreshed_once_per_batch() {
+        let mut app = App::new(incoming((0..50).map(|i| msg(&i.to_string())).collect()));
+        app.runtime.session().await;
+        let mut refreshes = 0;
+        while let Ok(ev) = app.events.try_recv() {
+            refreshes += matches!(ev, UiEvent::ChatsChanged(_)) as u32;
+        }
+        assert!(refreshes < 5, "{refreshes}");
+    }
+
+    #[tokio::test]
+    async fn a_window_opened_late_still_learns_the_status() {
+        let app = App::new(FakeWaClient::new(vec![WaEvent::Qr("code".into())]));
+        app.runtime.session().await;
+        assert_eq!(app.runtime.status(), Some(UiEvent::Qr("code".into())));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn reconnects_by_itself_unless_the_user_must_act() {
+        for (retry, expected) in [(true, 2), (false, 1)] {
+            let app = App::new(FakeWaClient::new(vec![WaEvent::Disconnected {
+                reason: "x".into(),
+                retry,
+            }]));
+            let task = tokio::spawn(app.runtime.clone().run());
+            tokio::time::sleep(Duration::from_secs(6)).await;
+            let connects = || app.fake.connects.load(std::sync::atomic::Ordering::SeqCst);
+            assert_eq!(connects(), expected);
+            app.runtime.reconnect();
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            assert_eq!(connects(), expected + 1, "the user can always ask for it");
+            task.abort();
+        }
+    }
+}

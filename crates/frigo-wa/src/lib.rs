@@ -12,7 +12,8 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
 use async_trait::async_trait;
-use frigo_core::model::{Jid, Message};
+use frigo_core::media::outgoing;
+use frigo_core::model::{Jid, Message, MessageKind};
 use frigo_core::wa::{WaClient, WaEvent};
 use frigo_core::{db, wa};
 use rusqlite::Connection;
@@ -29,6 +30,7 @@ use whatsapp_rust::wacore::proto_helpers::build_quote_context_with_info;
 use whatsapp_rust::wacore::stanza::groups::GroupNotificationAction;
 use whatsapp_rust::wacore::store::DevicePropsOverride;
 use whatsapp_rust::waproto::{protobuf::MessageField, whatsapp as proto};
+use whatsapp_rust::{SendOptions, SendRequest};
 
 use crate::convert::{Converted, Converter, Source};
 use crate::store::EncryptedStore;
@@ -80,19 +82,21 @@ impl WhatsAppRust {
     }
 
     /// Sends, and remembers how to act on the new message later.
-    async fn send(&self, chat: &Jid, message: proto::Message) -> Result<String> {
+    async fn send(&self, chat: &Jid, id: &str, message: proto::Message) -> Result<()> {
         let client = self.client()?;
         let to: whatsapp_rust::Jid = chat.0.parse().context("not a WhatsApp address")?;
         let payload = convert::payload(&message);
-        let sent = client.send_message(to, message).await?;
+        let options = SendOptions::default().with_message_id(MessageId::new(id)?);
+        let sent = client
+            .send(SendRequest::new(&to, message).with_options(options))
+            .await?;
         let me = client
             .lid()
             .or_else(|| client.pn())
             .context("not logged in")?;
-        let id = sent.message_id.to_string();
         let source = Source {
             chat: chat.clone(),
-            id: id.clone(),
+            id: id.into(),
             raw_chat: sent.to.to_string(),
             raw_sender: me.to_user_jid().to_string(),
             from_me: true,
@@ -102,7 +106,7 @@ impl WhatsAppRust {
         if let Err(e) = self.with_db(|db| sources::put_all(db, &[source])) {
             tracing::error!("could not record a sent message: {e:#}");
         }
-        Ok(id)
+        Ok(())
     }
 
     fn quote(&self, chat: &Jid, id: &str) -> Result<proto::ContextInfo> {
@@ -152,30 +156,50 @@ impl WaClient for WhatsAppRust {
         Ok(())
     }
 
-    async fn send_text(&self, chat: &Jid, text: &str, quoted: Option<&str>) -> Result<String> {
+    fn me(&self) -> Option<Jid> {
+        let client = self.client().ok()?;
+        let me = client.pn().or_else(|| client.lid())?;
+        Some(Jid(me.to_user_jid().to_string()))
+    }
+
+    fn new_id(&self) -> Result<String> {
+        Ok(self.client()?.generate_message_id().to_string())
+    }
+
+    async fn send_text(
+        &self,
+        chat: &Jid,
+        id: &str,
+        text: &str,
+        quoted: Option<&str>,
+    ) -> Result<()> {
         let mut message = proto::Message::default();
         match quoted {
             None => message.conversation = Some(text.into()),
-            Some(id) => {
+            Some(quoted) => {
                 let body = message.extended_text_message.get_or_insert_default();
                 body.text = Some(text.into());
-                body.context_info = MessageField::some(self.quote(chat, id)?);
+                body.context_info = MessageField::some(self.quote(chat, quoted)?);
             }
         }
-        self.send(chat, message).await
+        self.send(chat, id, message).await
     }
 
-    async fn send_media(&self, chat: &Jid, path: &Path, caption: Option<&str>) -> Result<String> {
+    async fn send_media(
+        &self,
+        chat: &Jid,
+        id: &str,
+        path: &Path,
+        caption: Option<&str>,
+    ) -> Result<()> {
         let client = self.client()?;
         let bytes = tokio::fs::read(path)
             .await
             .with_context(|| format!("cannot read {}", path.display()))?;
-        let mime = mime_guess::from_path(path)
-            .first_or_octet_stream()
-            .to_string();
+        let (kind, mime) = outgoing(path);
         let caption = caption.map(str::to_string);
-        let message = match mime.as_str() {
-            "image/jpeg" | "image/png" => {
+        let message = match kind {
+            MessageKind::Image => {
                 let upload = client
                     .upload(bytes, MediaType::Image, Default::default())
                     .await?;
@@ -183,7 +207,7 @@ impl WaClient for WhatsAppRust {
                 options.caption = caption;
                 media::image_message(upload, options)
             }
-            "video/mp4" => {
+            MessageKind::Video => {
                 let upload = client
                     .upload(bytes, MediaType::Video, Default::default())
                     .await?;
@@ -195,10 +219,10 @@ impl WaClient for WhatsAppRust {
                 let upload = client
                     .upload(bytes, MediaType::Document, Default::default())
                     .await?;
-                let name = path
-                    .file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_default();
+                let name = match kind {
+                    MessageKind::Document { file_name } => file_name,
+                    _ => String::new(),
+                };
                 let mut options = DocumentOptions::default()
                     .with_mimetype(mime)
                     .with_file_name(name);
@@ -206,10 +230,10 @@ impl WaClient for WhatsAppRust {
                 media::document_message(upload, options)
             }
         };
-        self.send(chat, message).await
+        self.send(chat, id, message).await
     }
 
-    async fn send_sticker(&self, chat: &Jid, path: &Path) -> Result<String> {
+    async fn send_sticker(&self, chat: &Jid, id: &str, path: &Path) -> Result<()> {
         let bytes = tokio::fs::read(path)
             .await
             .with_context(|| format!("cannot read {}", path.display()))?;
@@ -238,7 +262,7 @@ impl WaClient for WhatsAppRust {
         sticker.file_length = image.file_length;
         sticker.mimetype = image.mimetype;
         sticker.is_animated = Some(animated);
-        self.send(chat, message).await
+        self.send(chat, id, message).await
     }
 
     async fn download_media(&self, msg: &Message, dest: &Path) -> Result<()> {
@@ -316,7 +340,10 @@ enum End {
     Unlinked,
     /// Nobody scanned the code in time.
     QrExpired,
+    /// Trying again is pointless until the user does something.
     Stop(String),
+    /// Worth trying again later.
+    Lost(String),
 }
 
 /// The background task that owns the connection.
@@ -332,17 +359,18 @@ struct Link {
 
 impl Link {
     async fn run(mut self) {
-        let reason = match self.run_until_stopped().await {
-            Ok(reason) => reason,
-            Err(e) => format!("{e:#}"),
+        let (reason, retry) = match self.run_until_stopped().await {
+            Ok(end) => end,
+            Err(e) => (format!("{e:#}"), true),
         };
         tracing::warn!("WhatsApp connection stopped: {reason}");
         lock(&self.shared.client).take();
         self.shared.running.store(false, Ordering::SeqCst);
-        self.emit(WaEvent::Disconnected { reason }).await;
+        self.emit(WaEvent::Disconnected { reason, retry }).await;
     }
 
-    async fn run_until_stopped(&mut self) -> Result<String> {
+    /// Returns why it stopped, and whether trying again can help.
+    async fn run_until_stopped(&mut self) -> Result<(String, bool)> {
         let mut qr_rounds = 0;
         loop {
             match self.session().await? {
@@ -354,8 +382,9 @@ impl Link {
                     self.emit(WaEvent::LoggedOut).await;
                 }
                 End::QrExpired if qr_rounds + 1 < QR_ROUNDS => qr_rounds += 1,
-                End::QrExpired => return Ok("the QR code was not scanned".into()),
-                End::Stop(reason) => return Ok(reason),
+                End::QrExpired => return Ok(("the QR code was not scanned".into(), false)),
+                End::Stop(reason) => return Ok((reason, false)),
+                End::Lost(reason) => return Ok((reason, true)),
             }
             tokio::time::sleep(Duration::from_secs(2)).await;
         }
@@ -405,7 +434,7 @@ impl Link {
             BotRunOutcome::Completed(RunCompletionReason::ShutdownRequested) => {
                 End::Stop("shut down".into())
             }
-            other => End::Stop(format!("{other:?}")),
+            other => End::Lost(format!("{other:?}")),
         }))
     }
 
@@ -428,6 +457,7 @@ impl Link {
                 self.connected = false;
                 self.emit(WaEvent::Disconnected {
                     reason: "connection lost, reconnecting".into(),
+                    retry: true,
                 })
                 .await;
             }

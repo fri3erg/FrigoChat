@@ -1,0 +1,17 @@
+[package]
+name = "frigo-runtime"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow = "1"
+frigo-core = { path = "../frigo-core" }
+rusqlite = "0.43"
+tokio = { version = "1", features = ["fs", "macros", "rt", "sync", "time"] }
+tracing = "0.1"
+
+[dev-dependencies]
+frigo-core = { path = "../frigo-core", features = ["fake"] }
+tempfile = "3"
+tokio = { version = "1", features = ["macros", "rt", "test-util", "time"] }

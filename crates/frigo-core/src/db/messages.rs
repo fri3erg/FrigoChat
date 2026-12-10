@@ -77,6 +77,57 @@ pub fn raise_status(conn: &Connection, chat: &Jid, id: &str, status: Ack) -> Res
     Ok(changed > 0)
 }
 
+/// Marks a message as not sent, unless WhatsApp has confirmed it after all.
+pub fn set_failed(conn: &Connection, chat: &Jid, id: &str) -> Result<bool> {
+    let changed = conn
+        .prepare_cached(
+            "UPDATE messages SET status = ?3 WHERE chat = ?1 AND id = ?2 AND status = ?4",
+        )?
+        .execute((&chat.0, id, Ack::Failed as i64, Ack::Pending as i64))?;
+    Ok(changed > 0)
+}
+
+pub fn set_media(
+    conn: &Connection,
+    chat: &Jid,
+    id: &str,
+    state: MediaState,
+    path: Option<&str>,
+) -> Result<()> {
+    conn.prepare_cached(
+        "UPDATE messages SET media_state = ?3, media_path = ?4 WHERE chat = ?1 AND id = ?2",
+    )?
+    .execute((&chat.0, id, state_name(state), path))?;
+    Ok(())
+}
+
+/// Corrects what was still going on when the app was last closed. Call once, at start.
+pub fn recover(conn: &Connection) -> Result<()> {
+    conn.execute(
+        "UPDATE messages SET status = ?1 WHERE status = ?2",
+        (Ack::Failed as i64, Ack::Pending as i64),
+    )?;
+    conn.execute(
+        "UPDATE messages SET media_state = ?1 WHERE media_state = ?2",
+        (
+            state_name(MediaState::NotDownloaded),
+            state_name(MediaState::Downloading),
+        ),
+    )?;
+    Ok(())
+}
+
+/// Ids of the newest `count` messages from others.
+pub(crate) fn newest_incoming(conn: &Connection, chat: &Jid, count: u32) -> Result<Vec<String>> {
+    Ok(conn
+        .prepare_cached(
+            "SELECT id FROM messages WHERE chat = ?1 AND NOT from_me
+             ORDER BY ts DESC, rowid DESC LIMIT ?2",
+        )?
+        .query_map((&chat.0, count), |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?)
+}
+
 /// An empty `emoji` removes the reaction. Returns whether anything changed.
 pub fn react(conn: &Connection, chat: &Jid, id: &str, from: &Jid, emoji: &str) -> Result<bool> {
     let changed = if emoji.is_empty() {
@@ -176,10 +227,16 @@ fn with_reactions(conn: &Connection, mut msg: Message) -> Result<Message> {
 }
 
 fn parse_status(n: i64) -> Result<Ack> {
-    [Ack::Pending, Ack::Sent, Ack::Delivered, Ack::Read]
-        .into_iter()
-        .find(|a| *a as i64 == n)
-        .with_context(|| format!("unknown message status {n}"))
+    [
+        Ack::Failed,
+        Ack::Pending,
+        Ack::Sent,
+        Ack::Delivered,
+        Ack::Read,
+    ]
+    .into_iter()
+    .find(|a| *a as i64 == n)
+    .with_context(|| format!("unknown message status {n}"))
 }
 
 fn state_name(state: MediaState) -> &'static str {

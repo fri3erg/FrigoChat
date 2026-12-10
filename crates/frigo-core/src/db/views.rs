@@ -1,0 +1,62 @@
+//! Messages with everything the interface needs to draw them.
+
+use anyhow::Result;
+use rusqlite::Connection;
+use serde::Serialize;
+
+use super::{contacts, messages};
+use crate::model::{Jid, Message};
+use crate::placeholder;
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct MessageView {
+    #[serde(flatten)]
+    pub message: Message,
+    pub sender_name: String,
+    /// The text to show: the body, the caption, or a placeholder.
+    pub display: String,
+    /// Missing when the message replies to one this app doesn't have.
+    pub quoted: Option<Quoted>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Quoted {
+    pub from_me: bool,
+    pub sender_name: String,
+    /// One line.
+    pub display: String,
+}
+
+pub fn view(conn: &Connection, message: Message) -> Result<MessageView> {
+    let original = match &message.quoted_id {
+        Some(id) => messages::get(conn, &message.chat, id)?,
+        None => None,
+    };
+    let quoted = match original {
+        Some(q) => Some(Quoted {
+            from_me: q.from_me,
+            sender_name: contacts::display_name(conn, &q.sender)?,
+            display: placeholder::preview(&q.kind, q.text.as_deref()),
+        }),
+        None => None,
+    };
+    Ok(MessageView {
+        sender_name: contacts::display_name(conn, &message.sender)?,
+        display: placeholder::display_text(&message.kind, message.text.as_deref()),
+        quoted,
+        message,
+    })
+}
+
+/// Like [`messages::page`].
+pub fn page(
+    conn: &Connection,
+    chat: &Jid,
+    before_ts: Option<i64>,
+    limit: u32,
+) -> Result<Vec<MessageView>> {
+    messages::page(conn, chat, before_ts, limit)?
+        .into_iter()
+        .map(|m| view(conn, m))
+        .collect()
+}

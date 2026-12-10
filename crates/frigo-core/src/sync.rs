@@ -37,7 +37,11 @@ pub enum UiEvent {
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum ConnState {
     Connected,
-    Disconnected { reason: String },
+    /// `retry`: the app tries again by itself.
+    Disconnected {
+        reason: String,
+        retry: bool,
+    },
 }
 
 /// Stores one event, completely or not at all. `active_chat` is the one the user is looking at.
@@ -52,13 +56,15 @@ fn apply_at(
     active_chat: Option<&Jid>,
     now: i64,
 ) -> Result<Vec<UiEvent>> {
-    if !conn.is_autocommit() {
-        return store(conn, ev, active_chat, now);
+    // A savepoint also works inside a transaction, where it undoes only this event.
+    conn.execute_batch("SAVEPOINT event")?;
+    let events = store(conn, ev, active_chat, now)
+        .and_then(|events| Ok(conn.execute_batch("RELEASE event").map(|()| events)?));
+    if events.is_err() {
+        // Fails only when SQLite has already undone everything.
+        let _ = conn.execute_batch("ROLLBACK TO event; RELEASE event");
     }
-    let tx = conn.unchecked_transaction()?;
-    let events = store(&tx, ev, active_chat, now)?;
-    tx.commit()?;
-    Ok(events)
+    events
 }
 
 fn store(
@@ -78,8 +84,11 @@ fn store(
     Ok(match ev {
         WaEvent::Qr(code) => vec![UiEvent::Qr(code)],
         WaEvent::Connected => vec![UiEvent::Connection(ConnState::Connected)],
-        WaEvent::Disconnected { reason } => {
-            vec![UiEvent::Connection(ConnState::Disconnected { reason })]
+        WaEvent::Disconnected { reason, retry } => {
+            vec![UiEvent::Connection(ConnState::Disconnected {
+                reason,
+                retry,
+            })]
         }
         WaEvent::LoggedOut => vec![UiEvent::LoggedOut],
         WaEvent::ChatUpsert(chat) => {
@@ -603,6 +612,54 @@ mod tests {
         db.apply(WaEvent::Message(msg("2", NOW)));
         tx.rollback().unwrap();
         assert!(chats::list_at(&db.conn, NOW).unwrap().is_empty());
+    }
+
+    #[test]
+    fn an_event_that_fails_halfway_leaves_nothing_behind() {
+        let db = Db::new();
+        db.conn.execute("DROP TABLE contacts", []).unwrap();
+        let tx = db.conn.unchecked_transaction().unwrap();
+        // The notification needs the sender's name, after the message was stored.
+        assert!(apply_at(&tx, WaEvent::Message(msg("1", NOW)), None, NOW).is_err());
+        db.apply(WaEvent::Message(mine("2", Ack::Sent)));
+        tx.commit().unwrap();
+        assert_eq!(db.ids(None, 10), ["2"]);
+    }
+
+    #[test]
+    fn a_failed_message_can_still_turn_out_to_be_sent() {
+        let db = Db::new();
+        db.apply(WaEvent::Message(mine("1", Ack::Pending)));
+        assert!(messages::set_failed(&db.conn, &jid(ANNA), "1").unwrap());
+        assert_eq!(db.message(ANNA, "1").status, Ack::Failed);
+        db.apply(ack("1", Ack::Delivered));
+        assert!(!messages::set_failed(&db.conn, &jid(ANNA), "1").unwrap());
+        assert_eq!(db.message(ANNA, "1").status, Ack::Delivered);
+    }
+
+    #[test]
+    fn a_view_names_the_people_and_the_quoted_message() {
+        let db = Db::new();
+        db.apply(name(ANNA, "Anna", true));
+        db.apply(WaEvent::Message(Message {
+            kind: MessageKind::Audio,
+            text: None,
+            ..msg("1", NOW)
+        }));
+        let reply = |id: &str, quoted: &str| Message {
+            quoted_id: Some(quoted.into()),
+            ..msg(id, NOW)
+        };
+        db.apply(WaEvent::Message(reply("2", "1")));
+        db.apply(WaEvent::Message(reply("3", "unknown")));
+
+        let page = crate::db::views::page(&db.conn, &jid(ANNA), None, 10).unwrap();
+        assert_eq!(page[0].sender_name, "Anna");
+        assert_eq!(page[0].display, "🎵 Audio — open on phone");
+        let quoted = page[1].quoted.as_ref().unwrap();
+        assert_eq!(quoted.sender_name, "Anna");
+        assert_eq!(quoted.display, "🎵 Audio — open on phone");
+        assert_eq!(page[2].quoted, None);
     }
 
     #[test]

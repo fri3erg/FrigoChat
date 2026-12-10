@@ -76,6 +76,15 @@ pub fn mark_read(conn: &Connection, chat: &Jid, up_to_ts: i64) -> Result<bool> {
     Ok(unread(conn, chat)? != before)
 }
 
+/// Marks everything in the chat as read. Returns the ids of the messages that were not.
+pub fn read_all(conn: &Connection, chat: &Jid) -> Result<Vec<String>> {
+    ensure(conn, chat)?;
+    let ids = messages::newest_incoming(conn, chat, unread(conn, chat)?)?;
+    let newest = messages::newest(conn, chat)?.map_or(0, |(ts, ..)| ts);
+    mark_read(conn, chat, newest)?;
+    Ok(ids)
+}
+
 pub(crate) fn add_unread(conn: &Connection, chat: &Jid) -> Result<()> {
     conn.prepare_cached("UPDATE chats SET unread = unread + 1 WHERE jid = ?1")?
         .execute([&chat.0])?;

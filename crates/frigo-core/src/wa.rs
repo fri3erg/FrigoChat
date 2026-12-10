@@ -15,6 +15,8 @@ pub enum WaEvent {
     Connected,
     Disconnected {
         reason: String,
+        /// False when trying again is pointless until the user does something.
+        retry: bool,
     },
     LoggedOut,
     /// Names, groups and chats from history sync.
@@ -56,12 +58,23 @@ pub enum WaEvent {
 
 #[async_trait]
 pub trait WaClient: Send + Sync {
+    /// Starts connecting. `events` is closed when the connection has ended for good.
     async fn connect(&self, events: Sender<WaEvent>) -> Result<()>;
-    /// Returns the new message's id, as do the other sends.
-    async fn send_text(&self, chat: &Jid, text: &str, quoted: Option<&str>) -> Result<String>;
-    async fn send_media(&self, chat: &Jid, path: &Path, caption: Option<&str>) -> Result<String>;
+    /// The user's own address, once the account is linked.
+    fn me(&self) -> Option<Jid>;
+    /// An id for a message about to be sent.
+    fn new_id(&self) -> Result<String>;
+    async fn send_text(&self, chat: &Jid, id: &str, text: &str, quoted: Option<&str>)
+    -> Result<()>;
+    async fn send_media(
+        &self,
+        chat: &Jid,
+        id: &str,
+        path: &Path,
+        caption: Option<&str>,
+    ) -> Result<()>;
     /// `path` is a WebP file.
-    async fn send_sticker(&self, chat: &Jid, path: &Path) -> Result<String>;
+    async fn send_sticker(&self, chat: &Jid, id: &str, path: &Path) -> Result<()>;
     async fn download_media(&self, msg: &Message, dest: &Path) -> Result<()>;
     async fn mark_read(&self, chat: &Jid, ids: &[String]) -> Result<()>;
     /// An empty `emoji` removes the reaction.

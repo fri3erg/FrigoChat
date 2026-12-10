@@ -2,6 +2,7 @@ pub mod chats;
 pub mod contacts;
 pub mod kv;
 pub mod messages;
+pub mod views;
 
 use std::path::Path;
 use std::time::Duration;

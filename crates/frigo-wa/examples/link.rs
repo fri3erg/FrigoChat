@@ -57,7 +57,7 @@ async fn main() -> Result<()> {
                 println!("connected");
                 "Connected".into()
             }
-            WaEvent::Disconnected { reason } => {
+            WaEvent::Disconnected { reason, .. } => {
                 println!("disconnected: {reason}");
                 "Disconnected".into()
             }

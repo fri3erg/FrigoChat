@@ -457,7 +457,7 @@ async fn link(dir: &std::path::Path, path: PathBuf) -> Result<()> {
                 println!("linked");
                 return Ok(());
             }
-            WaEvent::Disconnected { reason } => eprintln!("{reason}"),
+            WaEvent::Disconnected { reason, .. } => eprintln!("{reason}"),
             _ => {}
         }
     }
