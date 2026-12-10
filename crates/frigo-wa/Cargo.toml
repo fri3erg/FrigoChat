@@ -19,6 +19,7 @@ tracing = "0.1"
 # Unreleased code, for https://github.com/oxidezap/whatsapp-rust/issues/2233: since 7 December 2026 WhatsApp
 # refuses group messages from 0.8.0. Go back to a release once there is one after 0.8.0.
 whatsapp-rust = { git = "https://github.com/oxidezap/whatsapp-rust", rev = "29ac459e06", default-features = false, features = [
+    "ring",
     "sqlite-storage-bundled",
     "tokio-transport",
     "tokio-native",
