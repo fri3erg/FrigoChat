@@ -31,8 +31,8 @@ for text, and uses their "message yourself" chat as a dumping ground for todos a
 - Voice/video calls, sending or playing voice notes / audio. These still appear in the chat as clear placeholders so
   the user knows to check the phone: "🎤 Voice note (0:42) — open on phone", "🎵 Audio — open on phone",
   "📞 Missed voice/video call — check phone", "Unsupported message — open on phone" for anything else unknown
-  (polls, stickers, location, etc.). Placeholders still trigger notifications and count as unread.
-- Status/stories, stickers authoring, broadcast, communities management.
+  (polls, location, the rare vector-animated stickers, etc.). Placeholders still trigger notifications and count as unread.
+- Status/stories, making or editing stickers, broadcast, communities management.
 - Multi-account, other platforms (macOS/Linux), mobile.
 - Selling/distributing the app.
 
@@ -119,6 +119,8 @@ Each phase is usable on its own and gets its own implementation plan.
 - Unofficial WhatsApp protocol, ban risk accepted.
 - QR only once.
 - Media: images/videos/documents yes; audio/voice/calls no.
+- Stickers and emojis (added 10 December 2026): see received stickers, send favourite and recent ones; emoji picker for
+  writing and for reactions.
 - Self-chat is the main todo inbox; plus permitted contacts/groups.
 - Todo categories include everyday, ESN, git, reminders.
 - todos.html file pinned in a browser tab.

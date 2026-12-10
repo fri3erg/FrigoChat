@@ -22,7 +22,8 @@ Svelte 5 + Vite + TypeScript, `tauri-plugin-notification`, `tauri-plugin-autosta
 - Windows 11 only. Installer: NSIS via `tauri build`.
 - QR scan only on first link; every later start reconnects without QR.
 - Supported content: text, images, videos, documents (send + receive), groups, replies, reactions, read ticks.
-- Not supported: audio, voice notes, calls, status, stickers authoring, polls, location. Shown as placeholders
+- Stickers (added 10 December 2026): shown, and favourites/recents can be sent. No sticker making.
+- Not supported: audio, voice notes, calls, status, polls, location, vector-animated stickers. Shown as placeholders
   (exact strings in Task 2). Placeholders notify and count as unread.
 - Performance: chat list visible from the local DB < 1 s after launch; idle RAM < 150 MB total (app + WebView2).
 - No automated sending of any kind (ban risk). Only sends initiated by a user click/Enter.
@@ -298,6 +299,31 @@ frigochat/
   send image + PDF, open an image, a voice note shows the placeholder, reply and react work, Ctrl+Space → ↑↑ → Enter
   quotes the third-newest message and the sent reply shows that quote on the phone.
 - [ ] **Step 3:** Commit `feat(ui): chat list, conversation, composer, QR screen`.
+
+---
+
+### Task 7b: Stickers and emojis
+
+Added on the user's request, 10 December 2026. Task 4 already maps, downloads and sends stickers and stores the
+favourites and recents that WhatsApp syncs when the account is linked (table `stickers`).
+
+**Files:**
+- Create: `ui/src/lib/StickerTray.svelte`, `ui/src/lib/EmojiPicker.svelte`, `crates/frigo-core/src/db/stickers.rs`
+- Modify: `src-tauri/src/{runtime.rs,commands.rs}`, `ui/src/lib/{api.ts,Composer.svelte,MessageBubble.svelte}`
+
+**Interfaces:**
+- Produces: `stickers::list(conn) -> Vec<Sticker { hash, favorite, last_used, local_path }>` (favourites first, then most
+  recently used); commands `list_stickers()`, `send_sticker(chat, hash) -> Message`, `get_emoji_recents()`.
+- Stickers show without a bubble at 160 px and download on sight; animated ones play. The tray downloads its stickers
+  when first opened. Sending a sticker moves it to the top of the recents.
+- Emoji picker: bundled Unicode list (no network), search by name, recents first, one button in the composer and one on
+  a message for reactions. Drawn with the Windows emoji font, so nothing extra to load.
+
+- [ ] **Step 1: Failing tests** (Rust): `favourites_first_then_recent`, `sending_a_sticker_makes_it_recent`,
+  `emoji_recents_have_no_duplicates`.
+- [ ] **Step 2:** fail. **Step 3:** implement. **Step 4:** PASS + manual check: a received sticker shows, a favourite from
+  the phone can be sent, an emoji can be inserted and used as a reaction.
+- [ ] **Step 5:** Commit `feat(ui): stickers and emoji picker`.
 
 ---
 
