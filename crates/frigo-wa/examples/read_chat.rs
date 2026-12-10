@@ -229,6 +229,11 @@ impl Reader {
 
         if chat.ends_with("@g.us") {
             let group = self.client.groups().fetch_metadata(&raw).await?;
+            for p in &group.participants {
+                for other in p.phone_number.iter().chain(&p.lid) {
+                    self.converter.learn_pair(&p.jid, other);
+                }
+            }
             println!("# {}", group.subject.unwrap_or_default());
             if let Some(about) = group.description {
                 println!("{about}");
@@ -270,7 +275,7 @@ impl Reader {
                 .map(|o| {
                     format!(
                         " (re: {})",
-                        placeholder::preview(&o.kind, o.text.as_deref())
+                        self.with_mentions(&placeholder::preview(&o.kind, o.text.as_deref()))
                     )
                 })
                 .unwrap_or_default();
