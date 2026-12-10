@@ -1,0 +1,80 @@
+use serde::{Deserialize, Serialize};
+
+/// A WhatsApp address, e.g. `39333...@s.whatsapp.net`, or `...@g.us` for groups.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Jid(pub String);
+
+impl Jid {
+    pub fn is_group(&self) -> bool {
+        self.0.ends_with("@g.us")
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Chat {
+    pub jid: Jid,
+    pub name: String,
+    pub is_group: bool,
+    pub unread: u32,
+    /// Unix seconds, like every timestamp in this crate.
+    pub last_ts: i64,
+    pub last_preview: String,
+    pub muted: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum MessageKind {
+    Text,
+    Image,
+    Video,
+    Document { file_name: String },
+    VoiceNote { secs: u32 },
+    Audio,
+    Call { video: bool, missed: bool },
+    Unsupported { type_name: String },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MediaState {
+    NotDownloaded,
+    Downloading,
+    Ready,
+    Failed,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MediaRef {
+    pub mime: String,
+    pub size: u64,
+    pub local_path: Option<String>,
+    pub state: MediaState,
+}
+
+/// Delivery status. Ordered: a later variant is further along.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Ack {
+    Pending,
+    Sent,
+    Delivered,
+    Read,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Message {
+    pub id: String,
+    pub chat: Jid,
+    pub sender: Jid,
+    pub from_me: bool,
+    pub ts: i64,
+    pub kind: MessageKind,
+    /// Body, or caption for media.
+    pub text: Option<String>,
+    pub quoted_id: Option<String>,
+    pub media: Option<MediaRef>,
+    pub status: Ack,
+    pub reactions: Vec<(Jid, String)>,
+}
