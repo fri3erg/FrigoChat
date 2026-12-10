@@ -1,0 +1,570 @@
+//! Talks to WhatsApp through the `whatsapp-rust` library.
+
+pub mod convert;
+pub mod map;
+mod sources;
+pub mod store;
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
+
+use anyhow::{Context, Result, anyhow, bail};
+use async_trait::async_trait;
+use frigo_core::model::{Jid, Message};
+use frigo_core::wa::{WaClient, WaEvent};
+use frigo_core::{db, wa};
+use rusqlite::Connection;
+use tokio::sync::mpsc::Sender;
+use whatsapp_rust::RunCompletionReason;
+use whatsapp_rust::bot::{Bot, BotRunOutcome};
+use whatsapp_rust::download::MediaType;
+use whatsapp_rust::features::PresencePolicy;
+use whatsapp_rust::media::{self, DocumentOptions, ImageOptions, VideoOptions};
+use whatsapp_rust::prelude::{ChannelEventHandler, Client, Event, MessageId, MessageRef};
+use whatsapp_rust::store::traits::ProtocolStore;
+use whatsapp_rust::types::events::DecryptFailMode;
+use whatsapp_rust::wacore::proto_helpers::build_quote_context_with_info;
+use whatsapp_rust::wacore::stanza::groups::GroupNotificationAction;
+use whatsapp_rust::wacore::store::DevicePropsOverride;
+use whatsapp_rust::waproto::{protobuf::MessageField, whatsapp as proto};
+
+use crate::convert::{Converted, Converter, Source};
+use crate::store::EncryptedStore;
+
+/// Shown on the phone under "Linked devices".
+const DEVICE_NAME: &str = "FrigoChat";
+/// Each round shows about six QR codes over two to three minutes. Then give up rather than keep
+/// reconnecting for ever from an app nobody is looking at.
+const QR_ROUNDS: u32 = 10;
+
+pub struct WhatsAppRust {
+    db_path: PathBuf,
+    shared: Arc<Shared>,
+}
+
+#[derive(Default)]
+struct Shared {
+    client: Mutex<Option<Arc<Client>>>,
+    db: Mutex<Option<Connection>>,
+    running: AtomicBool,
+    logging_out: AtomicBool,
+}
+
+impl WhatsAppRust {
+    pub fn new(db_path: PathBuf) -> Self {
+        Self {
+            db_path,
+            shared: Arc::default(),
+        }
+    }
+
+    fn client(&self) -> Result<Arc<Client>> {
+        lock(&self.shared.client)
+            .clone()
+            .context("not connected to WhatsApp yet")
+    }
+
+    fn with_db<T>(&self, f: impl FnOnce(&mut Connection) -> Result<T>) -> Result<T> {
+        let mut db = lock(&self.shared.db);
+        if db.is_none() {
+            *db = Some(db::open(&self.db_path)?);
+        }
+        f(db.as_mut().expect("opened above"))
+    }
+
+    fn source(&self, chat: &Jid, id: &str) -> Result<Source> {
+        self.with_db(|db| sources::get(db, chat, id))?
+            .with_context(|| format!("message {id} is not known"))
+    }
+
+    /// Sends, and remembers how to act on the new message later.
+    async fn send(&self, chat: &Jid, message: proto::Message) -> Result<String> {
+        let client = self.client()?;
+        let to: whatsapp_rust::Jid = chat.0.parse().context("not a WhatsApp address")?;
+        let payload = convert::payload(&message);
+        let sent = client.send_message(to, message).await?;
+        let me = client
+            .lid()
+            .or_else(|| client.pn())
+            .context("not logged in")?;
+        let id = sent.message_id.to_string();
+        let source = Source {
+            chat: chat.clone(),
+            id: id.clone(),
+            raw_chat: sent.to.to_string(),
+            raw_sender: me.to_user_jid().to_string(),
+            from_me: true,
+            payload,
+        };
+        // The message is already on its way, so failing here must not look like a failed send.
+        if let Err(e) = self.with_db(|db| sources::put_all(db, &[source])) {
+            tracing::error!("could not record a sent message: {e:#}");
+        }
+        Ok(id)
+    }
+
+    fn quote(&self, chat: &Jid, id: &str) -> Result<proto::ContextInfo> {
+        let source = self.source(chat, id)?;
+        let quoted = match &source.payload {
+            Some(payload) => whatsapp_rust::waproto::codec::message_decode(payload)?,
+            None => {
+                let mut m = proto::Message::default();
+                m.conversation = Some(self.with_db(|db| sources::shown_text(db, chat, id))?);
+                m
+            }
+        };
+        let (raw_chat, raw_sender) = (source.raw_chat.parse()?, source.raw_sender.parse()?);
+        Ok(build_quote_context_with_info(
+            id,
+            &raw_sender,
+            &raw_chat,
+            &raw_chat,
+            &quoted,
+        ))
+    }
+}
+
+#[async_trait]
+impl WaClient for WhatsAppRust {
+    async fn connect(&self, events: Sender<WaEvent>) -> Result<()> {
+        if self.shared.running.swap(true, Ordering::SeqCst) {
+            bail!("already connecting");
+        }
+        let store = match EncryptedStore::open(&self.db_path).await {
+            Ok(store) => Arc::new(store),
+            Err(e) => {
+                self.shared.running.store(false, Ordering::SeqCst);
+                return Err(e);
+            }
+        };
+        let link = Link {
+            db_path: self.db_path.clone(),
+            shared: self.shared.clone(),
+            store,
+            events,
+            converter: Converter::default(),
+            connected: false,
+            groups_named: false,
+        };
+        tokio::spawn(link.run());
+        Ok(())
+    }
+
+    async fn send_text(&self, chat: &Jid, text: &str, quoted: Option<&str>) -> Result<String> {
+        let mut message = proto::Message::default();
+        match quoted {
+            None => message.conversation = Some(text.into()),
+            Some(id) => {
+                let body = message.extended_text_message.get_or_insert_default();
+                body.text = Some(text.into());
+                body.context_info = MessageField::some(self.quote(chat, id)?);
+            }
+        }
+        self.send(chat, message).await
+    }
+
+    async fn send_media(&self, chat: &Jid, path: &Path, caption: Option<&str>) -> Result<String> {
+        let client = self.client()?;
+        let bytes = tokio::fs::read(path)
+            .await
+            .with_context(|| format!("cannot read {}", path.display()))?;
+        let mime = mime_guess::from_path(path)
+            .first_or_octet_stream()
+            .to_string();
+        let caption = caption.map(str::to_string);
+        let message = match mime.as_str() {
+            "image/jpeg" | "image/png" => {
+                let upload = client
+                    .upload(bytes, MediaType::Image, Default::default())
+                    .await?;
+                let mut options = ImageOptions::default().with_mimetype(mime);
+                options.caption = caption;
+                media::image_message(upload, options)
+            }
+            "video/mp4" => {
+                let upload = client
+                    .upload(bytes, MediaType::Video, Default::default())
+                    .await?;
+                let mut options = VideoOptions::default().with_mimetype(mime);
+                options.caption = caption;
+                media::video_message(upload, options)
+            }
+            _ => {
+                let upload = client
+                    .upload(bytes, MediaType::Document, Default::default())
+                    .await?;
+                let name = path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                let mut options = DocumentOptions::default()
+                    .with_mimetype(mime)
+                    .with_file_name(name);
+                options.caption = caption;
+                media::document_message(upload, options)
+            }
+        };
+        self.send(chat, message).await
+    }
+
+    async fn send_sticker(&self, chat: &Jid, path: &Path) -> Result<String> {
+        let bytes = tokio::fs::read(path)
+            .await
+            .with_context(|| format!("cannot read {}", path.display()))?;
+        // An animated WebP says so in the flags of its first chunk.
+        let animated = bytes.get(12..16) == Some(b"VP8X")
+            && bytes.get(20).is_some_and(|flags| flags & 0x02 != 0);
+        let upload = self
+            .client()?
+            .upload(bytes, MediaType::Sticker, Default::default())
+            .await?;
+        // A sticker's fields are those of an image, so let the library fill them in from the upload.
+        let image =
+            media::image_message(upload, ImageOptions::default().with_mimetype("image/webp"));
+        let image = image
+            .image_message
+            .into_option()
+            .context("the library built no image")?;
+        let mut message = proto::Message::default();
+        let sticker = message.sticker_message.get_or_insert_default();
+        sticker.url = image.url;
+        sticker.direct_path = image.direct_path;
+        sticker.media_key = image.media_key;
+        sticker.media_key_timestamp = image.media_key_timestamp;
+        sticker.file_sha256 = image.file_sha256;
+        sticker.file_enc_sha256 = image.file_enc_sha256;
+        sticker.file_length = image.file_length;
+        sticker.mimetype = image.mimetype;
+        sticker.is_animated = Some(animated);
+        self.send(chat, message).await
+    }
+
+    async fn download_media(&self, msg: &Message, dest: &Path) -> Result<()> {
+        let payload = self
+            .source(&msg.chat, &msg.id)?
+            .payload
+            .context("this message has no media")?;
+        let message = whatsapp_rust::waproto::codec::message_decode(&payload)?;
+        let media = map::downloadable(&message).context("this message has no media")?;
+        // Download beside the destination, so a half-finished file is never mistaken for the real one.
+        let mut part = dest.as_os_str().to_owned();
+        part.push(".part");
+        let part = PathBuf::from(part);
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(&part)?;
+        let done = match self
+            .client()?
+            .download_to_writer(media, file, Default::default())
+            .await
+        {
+            Ok(file) => {
+                drop(file);
+                std::fs::rename(&part, dest).map_err(Into::into)
+            }
+            Err(e) => Err(anyhow!(e)),
+        };
+        if done.is_err() {
+            let _ = std::fs::remove_file(&part);
+        }
+        done
+    }
+
+    async fn mark_read(&self, chat: &Jid, ids: &[String]) -> Result<()> {
+        let client = self.client()?;
+        for batch in self.with_db(|db| sources::read_batches(db, chat, ids))? {
+            let raw_chat = batch.raw_chat.parse()?;
+            let sender = batch.raw_sender.map(|s| s.parse()).transpose()?;
+            let ids: Vec<&str> = batch.ids.iter().map(String::as_str).collect();
+            client
+                .mark_as_read(&raw_chat, sender.as_ref(), &ids)
+                .await?;
+        }
+        Ok(())
+    }
+
+    async fn react(&self, chat: &Jid, id: &str, emoji: &str) -> Result<()> {
+        let source = self.source(chat, id)?;
+        let (raw_chat, raw_sender) = (source.raw_chat.parse()?, source.raw_sender.parse()?);
+        let target = MessageRef::new(
+            &raw_chat,
+            MessageId::new(id)?,
+            Some(&raw_sender),
+            source.from_me,
+        )?;
+        self.client()?.send_reaction(&target, emoji).await?;
+        Ok(())
+    }
+
+    async fn logout(&self) -> Result<()> {
+        let client = self.client()?;
+        self.shared.logging_out.store(true, Ordering::SeqCst);
+        let report = client.logout().await;
+        tracing::info!("logout: {:?}", report.deregistration);
+        Ok(())
+    }
+}
+
+/// Why a connection ended for good; the library itself handles ordinary reconnects.
+enum End {
+    /// The account is no longer linked: forget it and show a QR code.
+    Unlinked,
+    /// Nobody scanned the code in time.
+    QrExpired,
+    Stop(String),
+}
+
+/// The background task that owns the connection.
+struct Link {
+    db_path: PathBuf,
+    shared: Arc<Shared>,
+    store: Arc<EncryptedStore>,
+    events: Sender<WaEvent>,
+    converter: Converter,
+    connected: bool,
+    groups_named: bool,
+}
+
+impl Link {
+    async fn run(mut self) {
+        let reason = match self.run_until_stopped().await {
+            Ok(reason) => reason,
+            Err(e) => format!("{e:#}"),
+        };
+        tracing::warn!("WhatsApp connection stopped: {reason}");
+        lock(&self.shared.client).take();
+        self.shared.running.store(false, Ordering::SeqCst);
+        self.emit(WaEvent::Disconnected { reason }).await;
+    }
+
+    async fn run_until_stopped(&mut self) -> Result<String> {
+        let mut qr_rounds = 0;
+        loop {
+            match self.session().await? {
+                End::Unlinked => {
+                    self.store.clear().await?;
+                    self.converter = Converter::default();
+                    self.groups_named = false;
+                    qr_rounds = 0;
+                    self.emit(WaEvent::LoggedOut).await;
+                }
+                End::QrExpired if qr_rounds + 1 < QR_ROUNDS => qr_rounds += 1,
+                End::QrExpired => return Ok("the QR code was not scanned".into()),
+                End::Stop(reason) => return Ok(reason),
+            }
+            tokio::time::sleep(Duration::from_secs(2)).await;
+        }
+    }
+
+    /// Runs one client until it ends for good.
+    async fn session(&mut self) -> Result<End> {
+        self.connected = false;
+        self.shared.logging_out.store(false, Ordering::SeqCst);
+        let bot = Bot::builder()
+            .with_backend_arc(self.store.clone())
+            .with_device_props(DevicePropsOverride::new().with_os(DEVICE_NAME))
+            // Announcing "available" all day would show the user as online and silence their phone.
+            .with_presence_policy(PresencePolicy::Manual)
+            .build()
+            .await?;
+        let client = bot.client();
+        // One ordered queue that never drops: the default callbacks run concurrently.
+        let (handler, queue) = ChannelEventHandler::unbounded();
+        let _subscription = client.subscribe_handler(handler);
+        for known in self.store.get_all_lid_mappings().await? {
+            self.converter.learn(&known.lid, &known.phone_number);
+        }
+        self.converter
+            .set_me(client.pn().as_ref(), client.lid().as_ref());
+        *lock(&self.shared.client) = Some(client.clone());
+
+        let mut end = None;
+        let mut handle = bot.spawn();
+        let outcome = loop {
+            tokio::select! {
+                biased;
+                event = queue.recv() => match event {
+                    Ok(event) => self.handle(&client, &event, &mut end).await?,
+                    Err(_) => break (&mut handle).await,
+                },
+                outcome = &mut handle => break outcome,
+            }
+        };
+        while let Ok(event) = queue.try_recv() {
+            self.handle(&client, &event, &mut end).await?;
+        }
+        if self.shared.logging_out.load(Ordering::SeqCst) {
+            return Ok(End::Unlinked);
+        }
+        Ok(end.unwrap_or_else(|| match outcome {
+            BotRunOutcome::Completed(RunCompletionReason::ShutdownRequested) => {
+                End::Stop("shut down".into())
+            }
+            other => End::Stop(format!("{other:?}")),
+        }))
+    }
+
+    async fn handle(
+        &mut self,
+        client: &Arc<Client>,
+        event: &Event,
+        end: &mut Option<End>,
+    ) -> Result<()> {
+        match event {
+            Event::PairingQrCode(qr) => self.emit(WaEvent::Qr(qr.code.clone())).await,
+            Event::PairingQrCodesExhausted(_) => *end = Some(End::QrExpired),
+            Event::PairSuccess(_) => self
+                .converter
+                .set_me(client.pn().as_ref(), client.lid().as_ref()),
+            // `Connected` does not always come in the session that did the pairing; the end of the offline
+            // sync does (see spikes/wa-spike/SPIKE.md).
+            Event::Connected(_) | Event::OfflineSyncCompleted(_) => self.on_connected(client).await,
+            Event::Disconnected(_) => {
+                self.connected = false;
+                self.emit(WaEvent::Disconnected {
+                    reason: "connection lost, reconnecting".into(),
+                })
+                .await;
+            }
+            Event::LoggedOut(_) => *end = Some(End::Unlinked),
+            Event::TemporaryBan(_) => {
+                *end = Some(End::Stop(
+                    "WhatsApp has temporarily blocked this account".into(),
+                ))
+            }
+            Event::ClientOutdated(_) => {
+                *end = Some(End::Stop(
+                    "WhatsApp no longer accepts this version of the app".into(),
+                ));
+            }
+            Event::Messages(batch) => {
+                for item in batch.messages.iter() {
+                    let converted = self.converter.message(&item.message, &item.info);
+                    self.publish(converted).await?;
+                }
+            }
+            Event::UndecryptableMessage(m)
+                if !matches!(m.decrypt_fail_mode, DecryptFailMode::Hide) =>
+            {
+                let converted = self.converter.undecryptable(&m.info);
+                self.publish(converted).await?;
+            }
+            Event::HistorySync(sync) => {
+                // Large: decoding and encrypting a chunk would otherwise stall other tasks.
+                let converted =
+                    tokio::task::block_in_place(|| sync.get().map(|s| self.converter.history(s)));
+                match converted {
+                    Some(converted) => self.publish(converted).await?,
+                    None => tracing::error!("a part of the chat history could not be read"),
+                }
+            }
+            Event::Receipt(receipt) => {
+                for event in self.converter.receipt(receipt) {
+                    self.emit(event).await;
+                }
+            }
+            Event::MarkChatAsReadUpdate(update) => {
+                if let Some(event) = self.converter.marked_read(update) {
+                    self.emit(event).await;
+                }
+            }
+            Event::ContactUpdate(update) => {
+                if let Some(event) = self.converter.contact(update) {
+                    self.emit(event).await;
+                }
+            }
+            Event::FavoriteStickerUpdate(update) => {
+                let stickers = vec![convert::favorite_sticker(update)];
+                self.publish(Converted {
+                    stickers,
+                    ..Default::default()
+                })
+                .await?;
+            }
+            Event::MuteUpdate(update) => self.emit(self.converter.mute(update)).await,
+            Event::GroupUpdate(update) => {
+                if let GroupNotificationAction::Subject { subject, .. } = &*update.action {
+                    self.emit(group_name(&self.converter.jid(&update.group_jid), subject))
+                        .await;
+                }
+            }
+            Event::IncomingCall(call) => self.converter.ringing(call),
+            Event::MissedCall(call) => {
+                let event = self.converter.missed_call(call);
+                self.emit(event).await;
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    async fn on_connected(&mut self, client: &Arc<Client>) {
+        self.converter
+            .set_me(client.pn().as_ref(), client.lid().as_ref());
+        if !self.connected {
+            self.connected = true;
+            self.emit(WaEvent::Connected).await;
+        }
+        if !self.groups_named {
+            self.groups_named = true;
+            let (client, events) = (client.clone(), self.events.clone());
+            tokio::spawn(async move {
+                match client.groups().list_participating().await {
+                    Ok(groups) => {
+                        for group in groups {
+                            if let Some(subject) = &group.subject {
+                                let _ = events
+                                    .send(group_name(&Jid(group.id.to_string()), subject))
+                                    .await;
+                            }
+                        }
+                    }
+                    Err(e) => tracing::warn!("could not list the groups: {e}"),
+                }
+            });
+        }
+    }
+
+    /// Records how to act on the messages before announcing them.
+    async fn publish(&mut self, converted: Converted) -> Result<()> {
+        if !converted.sources.is_empty() || !converted.stickers.is_empty() {
+            tokio::task::block_in_place(|| {
+                let mut db = lock(&self.shared.db);
+                if db.is_none() {
+                    *db = Some(db::open(&self.db_path)?);
+                }
+                let db = db.as_mut().expect("opened above");
+                sources::put_all(db, &converted.sources)?;
+                sources::put_stickers(db, &converted.stickers)
+            })?;
+        }
+        for event in converted.events {
+            self.emit(event).await;
+        }
+        Ok(())
+    }
+
+    async fn emit(&self, event: WaEvent) {
+        // Fails only when the app is closing.
+        let _ = self.events.send(event).await;
+    }
+}
+
+fn group_name(jid: &Jid, subject: &str) -> wa::WaEvent {
+    WaEvent::ContactName {
+        jid: jid.clone(),
+        name: subject.into(),
+        saved: true,
+    }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}

@@ -51,6 +51,10 @@ impl WaClient for FakeWaClient {
         Ok(self.record(chat, text))
     }
 
+    async fn send_sticker(&self, chat: &Jid, path: &Path) -> Result<String> {
+        Ok(self.record(chat, path.display().to_string()))
+    }
+
     async fn download_media(&self, _msg: &Message, dest: &Path) -> Result<()> {
         if self.fail_downloads {
             bail!("scripted download failure");

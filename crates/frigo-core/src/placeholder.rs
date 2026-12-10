@@ -13,6 +13,7 @@ pub fn display_text(kind: &MessageKind, text: Option<&str>) -> String {
         MessageKind::Text => text.unwrap_or_default().to_string(),
         MessageKind::Image => caption_or("📷 Photo"),
         MessageKind::Video => caption_or("🎬 Video"),
+        MessageKind::Sticker => "💟 Sticker".into(),
         MessageKind::Document { file_name } => caption_or(&format!("📄 {file_name}")),
         MessageKind::VoiceNote { secs } => {
             format!(
@@ -91,6 +92,7 @@ mod tests {
         assert_eq!(display_text(&MessageKind::Image, Some("")), "📷 Photo");
         assert_eq!(display_text(&MessageKind::Video, None), "🎬 Video");
         assert_eq!(display_text(&pdf, None), "📄 a.pdf");
+        assert_eq!(display_text(&MessageKind::Sticker, None), "💟 Sticker");
     }
 
     #[test]

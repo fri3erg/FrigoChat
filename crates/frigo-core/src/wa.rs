@@ -19,16 +19,17 @@ pub enum WaEvent {
     LoggedOut,
     /// Names, groups and chats from history sync.
     ChatUpsert(Chat),
-    /// The name of a person. `saved` means it comes from the user's address book, which beats the
+    /// The name of a person or group. `saved` means it comes from the user's address book, which beats the
     /// name people choose for themselves.
     ContactName {
         jid: Jid,
         name: String,
         saved: bool,
     },
+    /// Notifications are off until this Unix time: 0 when not muted, `i64::MAX` for always.
     Muted {
         chat: Jid,
-        muted: bool,
+        until: i64,
     },
     /// New, or missed while offline.
     Message(Message),
@@ -59,6 +60,8 @@ pub trait WaClient: Send + Sync {
     /// Returns the new message's id, as do the other sends.
     async fn send_text(&self, chat: &Jid, text: &str, quoted: Option<&str>) -> Result<String>;
     async fn send_media(&self, chat: &Jid, path: &Path, caption: Option<&str>) -> Result<String>;
+    /// `path` is a WebP file.
+    async fn send_sticker(&self, chat: &Jid, path: &Path) -> Result<String>;
     async fn download_media(&self, msg: &Message, dest: &Path) -> Result<()>;
     async fn mark_read(&self, chat: &Jid, ids: &[String]) -> Result<()>;
     /// An empty `emoji` removes the reaction.

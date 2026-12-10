@@ -1,0 +1,234 @@
+//! The `message_source` table.
+
+use std::collections::BTreeMap;
+
+use anyhow::Result;
+use frigo_core::model::{Jid, MessageKind};
+use frigo_core::{crypto, placeholder};
+use rusqlite::{Connection, OptionalExtension};
+
+use crate::convert::{Source, StickerSource};
+
+pub fn put_all(db: &mut Connection, sources: &[Source]) -> Result<()> {
+    let tx = db.transaction()?;
+    {
+        // A message that could not be read at first is replaced when it arrives again.
+        let mut insert = tx.prepare_cached(
+            "INSERT INTO message_source (chat, id, raw_chat, raw_sender, from_me, payload)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT (chat, id) DO UPDATE SET payload = coalesce(excluded.payload, payload)",
+        )?;
+        for s in sources {
+            let payload = s.payload.as_deref().map(crypto::protect).transpose()?;
+            insert.execute((
+                &s.chat.0,
+                &s.id,
+                &s.raw_chat,
+                &s.raw_sender,
+                s.from_me,
+                payload,
+            ))?;
+        }
+    }
+    Ok(tx.commit()?)
+}
+
+pub fn put_stickers(db: &mut Connection, stickers: &[StickerSource]) -> Result<()> {
+    let tx = db.transaction()?;
+    for s in stickers {
+        tx.prepare_cached(
+            "INSERT INTO stickers (hash, payload, favorite, last_used) VALUES (?1, ?2, coalesce(?3, 0), ?4)
+             ON CONFLICT (hash) DO UPDATE SET
+                 payload = excluded.payload,
+                 favorite = coalesce(?3, favorite),
+                 last_used = max(last_used, excluded.last_used)",
+        )?
+        .execute((&s.hash, crypto::protect(&s.payload)?, s.favorite, s.last_used))?;
+    }
+    Ok(tx.commit()?)
+}
+
+pub fn get(db: &Connection, chat: &Jid, id: &str) -> Result<Option<Source>> {
+    let found = db
+        .query_row(
+            "SELECT raw_chat, raw_sender, from_me, payload FROM message_source WHERE chat = ?1 AND id = ?2",
+            (&chat.0, id),
+            |r| {
+                Ok(Source {
+                    chat: chat.clone(),
+                    id: id.into(),
+                    raw_chat: r.get(0)?,
+                    raw_sender: r.get(1)?,
+                    from_me: r.get(2)?,
+                    payload: r.get(3)?,
+                })
+            },
+        )
+        .optional()?;
+    let Some(mut source) = found else {
+        return Ok(None);
+    };
+    source.payload = source
+        .payload
+        .as_deref()
+        .map(crypto::unprotect)
+        .transpose()?;
+    Ok(Some(source))
+}
+
+/// What the app shows for a message, used to quote one that has no stored payload.
+pub fn shown_text(db: &Connection, chat: &Jid, id: &str) -> Result<String> {
+    let found: Option<(String, Option<String>)> = db
+        .query_row(
+            "SELECT kind, text FROM messages WHERE chat = ?1 AND id = ?2",
+            (&chat.0, id),
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    let Some((kind, text)) = found else {
+        return Ok(String::new());
+    };
+    let kind: MessageKind = serde_json::from_str(&kind)?;
+    Ok(placeholder::display_text(&kind, text.as_deref()))
+}
+
+/// Messages that one read receipt can cover.
+#[derive(Debug, PartialEq)]
+pub struct ReadBatch {
+    pub raw_chat: String,
+    /// Required in groups only.
+    pub raw_sender: Option<String>,
+    pub ids: Vec<String>,
+}
+
+/// Groups `ids` into receipts, leaving out the user's own messages and unknown ones.
+pub fn read_batches(db: &Connection, chat: &Jid, ids: &[String]) -> Result<Vec<ReadBatch>> {
+    let mut batches: BTreeMap<(String, Option<String>), Vec<String>> = BTreeMap::new();
+    let mut find = db.prepare_cached(
+        "SELECT raw_chat, raw_sender FROM message_source WHERE chat = ?1 AND id = ?2 AND NOT from_me",
+    )?;
+    for id in ids {
+        let found: Option<(String, String)> = find
+            .query_row((&chat.0, id), |r| Ok((r.get(0)?, r.get(1)?)))
+            .optional()?;
+        if let Some((raw_chat, raw_sender)) = found {
+            let sender = chat.is_group().then_some(raw_sender);
+            batches
+                .entry((raw_chat, sender))
+                .or_default()
+                .push(id.clone());
+        }
+    }
+    Ok(batches
+        .into_iter()
+        .map(|((raw_chat, raw_sender), ids)| ReadBatch {
+            raw_chat,
+            raw_sender,
+            ids,
+        })
+        .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn source(chat: &str, id: &str, sender: &str, from_me: bool, payload: Option<&[u8]>) -> Source {
+        Source {
+            chat: Jid(chat.into()),
+            id: id.into(),
+            raw_chat: format!("raw-{chat}"),
+            raw_sender: sender.into(),
+            from_me,
+            payload: payload.map(<[u8]>::to_vec),
+        }
+    }
+
+    fn db() -> (tempfile::TempDir, Connection) {
+        let dir = tempfile::tempdir().unwrap();
+        let db = frigo_core::db::open(&dir.path().join("t.db")).unwrap();
+        (dir, db)
+    }
+
+    #[test]
+    fn media_keys_are_stored_encrypted() {
+        let (_dir, mut db) = db();
+        let photo = source("a", "1", "a", false, Some(b"MEDIA-KEY"));
+        put_all(&mut db, std::slice::from_ref(&photo)).unwrap();
+
+        let raw: Vec<u8> = db
+            .query_row("SELECT payload FROM message_source", [], |r| r.get(0))
+            .unwrap();
+        assert!(!raw.windows(9).any(|w| w == b"MEDIA-KEY"));
+        assert_eq!(get(&db, &photo.chat, "1").unwrap(), Some(photo));
+    }
+
+    #[test]
+    fn a_message_readable_on_the_second_try_gains_its_media() {
+        let (_dir, mut db) = db();
+        let chat = Jid("a".into());
+        put_all(&mut db, &[source("a", "1", "a", false, None)]).unwrap();
+        put_all(&mut db, &[source("a", "1", "a", false, Some(b"x"))]).unwrap();
+        put_all(&mut db, &[source("a", "1", "a", false, None)]).unwrap();
+        assert_eq!(
+            get(&db, &chat, "1").unwrap().unwrap().payload.as_deref(),
+            Some(&b"x"[..])
+        );
+    }
+
+    #[test]
+    fn using_a_favourite_sticker_keeps_it_a_favourite() {
+        let (_dir, mut db) = db();
+        let sticker = |favorite, last_used| StickerSource {
+            hash: "h".into(),
+            payload: b"KEY".to_vec(),
+            favorite,
+            last_used,
+        };
+        put_stickers(
+            &mut db,
+            &[sticker(Some(true), 0), sticker(None, 9), sticker(None, 5)],
+        )
+        .unwrap();
+        let row = |db: &Connection| -> (bool, i64) {
+            db.query_row("SELECT favorite, last_used FROM stickers", [], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .unwrap()
+        };
+        assert_eq!(row(&db), (true, 9));
+        put_stickers(&mut db, &[sticker(Some(false), 0)]).unwrap();
+        assert_eq!(row(&db), (false, 9));
+    }
+
+    #[test]
+    fn read_receipts_are_split_by_sender_in_groups_only() {
+        let (_dir, mut db) = db();
+        let ids: Vec<String> = ["1", "2", "3", "unknown"].map(String::from).to_vec();
+        for chat in ["g@g.us", "p@s.whatsapp.net"] {
+            let rows = [
+                source(chat, "1", "anna", false, None),
+                source(chat, "2", "bea", false, None),
+                source(chat, "3", "me", true, None),
+            ];
+            put_all(&mut db, &rows).unwrap();
+        }
+        let batch = |chat: &str, sender: Option<&str>, ids: &[&str]| ReadBatch {
+            raw_chat: format!("raw-{chat}"),
+            raw_sender: sender.map(Into::into),
+            ids: ids.iter().map(|i| i.to_string()).collect(),
+        };
+
+        let group = read_batches(&db, &Jid("g@g.us".into()), &ids).unwrap();
+        let person = read_batches(&db, &Jid("p@s.whatsapp.net".into()), &ids).unwrap();
+
+        assert_eq!(
+            group,
+            vec![
+                batch("g@g.us", Some("anna"), &["1"]),
+                batch("g@g.us", Some("bea"), &["2"])
+            ]
+        );
+        assert_eq!(person, vec![batch("p@s.whatsapp.net", None, &["1", "2"])]);
+    }
+}

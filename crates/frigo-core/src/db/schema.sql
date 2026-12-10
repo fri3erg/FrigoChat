@@ -5,7 +5,7 @@ CREATE TABLE chats (
     unread       INTEGER NOT NULL DEFAULT 0,
     last_ts      INTEGER NOT NULL DEFAULT 0,
     last_preview TEXT NOT NULL DEFAULT '',
-    muted        INTEGER NOT NULL DEFAULT 0
+    muted_until  INTEGER NOT NULL DEFAULT 0 -- Unix seconds
 ) WITHOUT ROWID;
 CREATE INDEX chats_by_last_ts ON chats (last_ts DESC);
 
@@ -46,6 +46,15 @@ CREATE TABLE message_source (
     from_me    INTEGER NOT NULL,
     payload    BLOB,
     PRIMARY KEY (chat, id)
+) WITHOUT ROWID;
+
+-- Favourite and recent stickers, synced from the phone.
+CREATE TABLE stickers (
+    hash       TEXT PRIMARY KEY, -- base64 SHA-256 of the file
+    payload    BLOB NOT NULL,    -- encrypted sticker message, to download it
+    favorite   INTEGER NOT NULL DEFAULT 0,
+    last_used  INTEGER NOT NULL DEFAULT 0, -- Unix seconds
+    local_path TEXT
 ) WITHOUT ROWID;
 
 CREATE TABLE kv (

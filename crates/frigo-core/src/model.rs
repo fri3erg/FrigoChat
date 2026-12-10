@@ -29,6 +29,7 @@ pub enum MessageKind {
     Text,
     Image,
     Video,
+    Sticker,
     Document { file_name: String },
     VoiceNote { secs: u32 },
     Audio,
