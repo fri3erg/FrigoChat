@@ -1,25 +1,286 @@
 <script lang="ts">
-  // Bare on purpose: shows that the commands and events work. Task 7 builds the real interface.
-  import { getStatus, listChats, onEvent, type Chat, type UiEvent } from './lib/api'
+  import { getCurrentWebview } from '@tauri-apps/api/webview'
+  import { onMount } from 'svelte'
+  import { closeChat, getMe, getStatus, listChats, onEvent, openChat, type Chat, type Jid, type MessageView, type UiEvent } from './lib/api'
+  import ChatList from './lib/ChatList.svelte'
+  import Composer, { attached, type Draft } from './lib/Composer.svelte'
+  import { Conversation } from './lib/conversation.svelte'
+  import ConversationView from './lib/ConversationView.svelte'
+  import QrScreen from './lib/QrScreen.svelte'
+  import { attempt, session } from './lib/session.svelte'
 
-  let status = $state<UiEvent | null>(null)
-  let chats = $state<Chat[]>([])
+  type Status = Extract<UiEvent, { type: 'qr' | 'connection' | 'logged_out' }>
 
-  function handle(event: UiEvent) {
-    if (event.type === 'chats_changed') listChats().then((c) => (chats = c))
-    if (event.type === 'qr' || event.type === 'connection' || event.type === 'logged_out') status = event
+  let status = $state<Status | null>(null)
+  let chats = $state.raw<Chat[]>([])
+  let filter = $state('')
+  let open = $state.raw<Conversation | null>(null)
+  let drafts = $state<Record<Jid, Draft>>({})
+  /** The message picked with the keyboard to reply to. */
+  let picked = $state<string | null>(null)
+  let photo = $state<string | null>(null)
+  let dropping = $state(false)
+
+  let list = $state<ChatList>()
+  let view = $state<ConversationView>()
+  let composer = $state<Composer>()
+
+  const shown = $derived.by(() => {
+    const wanted = plain(filter).trim()
+    return wanted ? chats.filter((c) => plain(c.name).includes(wanted)) : chats
+  })
+  const chat = $derived(open && chats.find((c) => c.jid === open!.chat))
+  const draft = $derived(open && drafts[open.chat])
+  const offline = $derived(status?.type === 'connection' && status.data.state === 'disconnected' ? status.data : null)
+  /** Nothing more arrives until the user does something. */
+  const stopped = $derived(status?.type === 'qr' || status?.type === 'logged_out' || (!!offline && !offline.retry))
+
+  /** Without accents and capitals, so "jose" finds "José". */
+  function plain(text: string) {
+    return text.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase()
   }
 
-  onEvent(handle).then(async () => {
-    status = await getStatus()
-    chats = await listChats()
+  // While chats are copied from the phone, changes come much faster than anyone can read.
+  let listing = false
+  let listAgain = false
+  async function refreshChats() {
+    listAgain = true
+    if (listing) return
+    listing = true
+    while (listAgain) {
+      listAgain = false
+      await attempt('Could not read the chats', async () => {
+        chats = await listChats()
+      })
+      await new Promise((done) => setTimeout(done, 150))
+    }
+    listing = false
+  }
+
+  function handle(event: UiEvent) {
+    switch (event.type) {
+      case 'chats_changed':
+        refreshChats()
+        // In a group it may also be the name of somebody who wrote there.
+        if (open && (event.data.includes(open.chat) || chat?.is_group)) open.refresh()
+        break
+      case 'message_updated':
+        if (event.data.chat === open?.chat) open.update(event.data.id)
+        break
+      case 'qr':
+      case 'connection':
+      case 'logged_out':
+        status = event
+        session.connected = event.type === 'connection' && event.data.state === 'connected'
+        if (session.connected) getMe().then((me) => (session.me = me))
+    }
+  }
+
+  async function openJid(jid: Jid) {
+    if (open?.chat === jid) return composer?.focus()
+    picked = null
+    drafts[jid] ??= { text: '', quote: null, files: [] }
+    const conversation = new Conversation(jid)
+    open = conversation
+    await attempt('Could not open the chat', async () => {
+      await conversation.refresh()
+      if (open === conversation) await openChat(jid)
+    })
+    if (open === conversation) composer?.focus()
+  }
+
+  function close() {
+    open = null
+    picked = null
+    attempt('Could not close the chat', closeChat)
+  }
+
+  /** Opens the chat above or below the open one. */
+  function move(by: 1 | -1) {
+    const at = shown.findIndex((c) => c.jid === open?.chat)
+    const index = at < 0 ? 0 : Math.min(Math.max(at + by, 0), shown.length - 1)
+    if (!shown[index]) return
+    list?.reveal(index)
+    openJid(shown[index].jid)
+  }
+
+  function quote(message: MessageView) {
+    picked = null
+    if (draft) draft.quote = message
+    composer?.focus()
+  }
+
+  function pick(message: MessageView | undefined) {
+    if (!message) return
+    picked = message.id
+    view?.reveal(message.id)
+  }
+
+  /** Keys while a message to reply to is being picked. Returns whether the key was used. */
+  function pickKey(e: KeyboardEvent, messages: MessageView[]): boolean {
+    const at = messages.findIndex((m) => m.id === picked)
+    if (e.key === 'ArrowUp') {
+      if (at <= 5) open?.loadOlder()
+      pick(messages[Math.max(at - 1, 0)])
+    } else if (e.key === 'ArrowDown') pick(messages[Math.min(at + 1, messages.length - 1)])
+    else if (e.key === 'Enter' || (e.ctrlKey && e.code === 'Space')) quote(messages[at] ?? messages[messages.length - 1])
+    else if (e.key === 'Escape') picked = null
+    else {
+      // Typing goes on with the message.
+      if (e.key.length === 1 && !e.ctrlKey) picked = null
+      return false
+    }
+    return true
+  }
+
+  function escape() {
+    if (photo) photo = null
+    else if (filter) {
+      filter = ''
+      composer?.focus()
+    } else if (draft?.quote) draft.quote = null
+    else if (open) close()
+  }
+
+  /** Returns whether the key was used. */
+  function key(e: KeyboardEvent): boolean {
+    if (photo) {
+      if (e.key === 'Escape') photo = null
+      return e.key === 'Escape'
+    }
+    const replyKey = e.ctrlKey && e.code === 'Space'
+    if (picked && open && !e.altKey && (replyKey || !e.ctrlKey)) return pickKey(e, open.messages)
+    if (replyKey && open) {
+      composer?.focus()
+      pick(open.messages.find((m) => m.id === draft?.quote?.id) ?? open.messages.at(-1))
+    } else if (e.ctrlKey && e.key.toLowerCase() === 'k') list?.focusFilter()
+    else if (e.altKey && e.key === 'ArrowDown') move(1)
+    else if (e.altKey && e.key === 'ArrowUp') move(-1)
+    else if (e.key === 'Escape') escape()
+    else return false
+    return true
+  }
+
+  function keydown(e: KeyboardEvent) {
+    if (stopped || e.isComposing || document.querySelector('dialog[open]')) return
+    if (!key(e)) return
+    e.preventDefault()
+    // The message box must not also send on this Enter.
+    e.stopPropagation()
+  }
+
+  onMount(() => {
+    const stops = [
+      onEvent(handle),
+      getCurrentWebview().onDragDropEvent(({ payload }) => {
+        dropping = !!draft && (payload.type === 'enter' || payload.type === 'over')
+        if (payload.type !== 'drop' || !draft) return
+        draft.files.push(...payload.paths.map(attached))
+        composer?.focus()
+      }),
+    ]
+    attempt('Could not start', async () => {
+      await Promise.all(stops)
+      const now = await getStatus()
+      if (now && !status) handle(now)
+      await refreshChats()
+    })
+    return () => stops.forEach((stop) => stop.then((f) => f()))
   })
 </script>
 
-<h1>FrigoChat</h1>
-<p>
-  {#if status?.type === 'connection'}{status.data.state}
-  {:else if status?.type === 'qr'}waiting for the QR code to be scanned
-  {:else}starting{/if}
-</p>
-<p>{chats.length} chats</p>
+<svelte:window onkeydowncapture={keydown} />
+
+{#if stopped}
+  <QrScreen
+    code={status?.type === 'qr' ? status.data : null}
+    reason={offline?.reason ?? 'This PC is no longer linked to your phone. Connect to get a new QR code. The messages already here are kept.'}
+  />
+{:else}
+  <div class="app">
+    <ChatList bind:this={list} bind:filter chats={shown} open={open?.chat ?? null} offline={offline?.reason ?? null} onopen={openJid} />
+    <main>
+      {#if open && chat && draft}
+        {#key open}
+          <ConversationView
+            bind:this={view}
+            {chat}
+            conversation={open}
+            selected={picked}
+            onreply={quote}
+            onview={(src) => (photo = src)}
+          />
+          <Composer bind:this={composer} chat={chat.jid} {draft} picking={!!picked} onsent={() => view?.toBottom()} />
+        {/key}
+        {#if dropping}<div class="drop">Drop files to attach them</div>{/if}
+      {:else}
+        <p class="empty">Open a chat on the left, or press Ctrl+K to find one.</p>
+      {/if}
+    </main>
+  </div>
+{/if}
+
+{#if photo}
+  <div class="photo" role="dialog" aria-label="Photo">
+    <button aria-label="Close photo" onclick={() => (photo = null)}><img src={photo} alt="" /></button>
+  </div>
+{/if}
+
+{#if session.problem}<div class="problem" role="alert">{session.problem}</div>{/if}
+
+<style>
+  .app {
+    display: flex;
+    height: 100%;
+    user-select: none;
+  }
+  main {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    flex: 1;
+    min-width: 0;
+  }
+  .empty {
+    margin: auto;
+    color: var(--quiet);
+  }
+  .drop {
+    position: absolute;
+    inset: 12px;
+    display: grid;
+    place-items: center;
+    border: 3px dashed var(--green);
+    border-radius: 16px;
+    background: color-mix(in srgb, var(--door) 88%, transparent);
+    font: 600 22px var(--name-font);
+  }
+  .photo {
+    position: fixed;
+    inset: 0;
+    background: rgb(5 15 15 / 0.9);
+  }
+  .photo button {
+    display: grid;
+    place-items: center;
+    width: 100%;
+    height: 100%;
+    cursor: zoom-out;
+  }
+  .photo img {
+    max-width: 94vw;
+    max-height: 94vh;
+  }
+  .problem {
+    position: fixed;
+    left: 50%;
+    bottom: 84px;
+    max-width: 560px;
+    padding: 10px 18px;
+    border-radius: 10px;
+    background: light-dark(#2b1513, #ffdad6);
+    color: light-dark(#fff, #410e0b);
+    transform: translateX(-50%);
+    overflow-wrap: anywhere;
+  }
+</style>

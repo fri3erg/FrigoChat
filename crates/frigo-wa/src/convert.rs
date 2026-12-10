@@ -3,6 +3,7 @@
 use std::collections::{HashMap, HashSet};
 
 use base64::{Engine, prelude::BASE64_STANDARD};
+use frigo_core::mentions;
 use frigo_core::model::{Ack, Chat, Jid, Message, MessageKind, UNDECRYPTABLE};
 use frigo_core::wa::WaEvent;
 use whatsapp_rust::Server;
@@ -93,6 +94,13 @@ impl Converter {
         }
     }
 
+    /// People are known by phone number, so mentions of their private id would stay numbers.
+    fn mention_by_phone(&self, message: &mut Message) {
+        if let Some(text) = &mut message.text {
+            *text = mentions::replace(text, |lid| self.phone_of_lid.get(lid).cloned());
+        }
+    }
+
     fn learn_source(&mut self, source: &MessageSource) {
         if let Some(alt) = &source.sender_alt {
             self.learn_pair(&source.sender, alt);
@@ -131,7 +139,7 @@ impl Converter {
             return out;
         }
         out.sources.push(source(&chat, &info.id, &info.source, msg));
-        out.events.push(WaEvent::Message(build(
+        let mut message = build(
             msg,
             &info.id,
             chat,
@@ -143,7 +151,9 @@ impl Converter {
             } else {
                 Ack::Delivered
             },
-        )));
+        );
+        self.mention_by_phone(&mut message);
+        out.events.push(WaEvent::Message(message));
         out
     }
 
@@ -406,6 +416,7 @@ impl Converter {
             return;
         }
         let mut message = build(msg, id, chat.clone(), sender, from_me, ts, status);
+        self.mention_by_phone(&mut message);
         if let Some(kind) = missed_call {
             message.kind = kind;
         }
@@ -660,6 +671,18 @@ mod tests {
             (&app(GROUP), &app(PHONE), 1_700_000_000)
         );
         assert_eq!(out.sources[0].payload, None, "only media needs its payload");
+    }
+
+    #[test]
+    fn mentions_by_private_id_become_phone_numbers() {
+        let mut c = Converter::default();
+        c.learn("100200300", "393331112222");
+        let text = wa::Message::text("@100200300 and @999999999");
+        let live = c.message(&text, &info(PHONE, PHONE, None));
+        assert_eq!(
+            only_message(&live).text.as_deref(),
+            Some("@393331112222 and @999999999")
+        );
     }
 
     #[test]

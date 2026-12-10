@@ -1,0 +1,79 @@
+:root {
+  color-scheme: light dark;
+  --door: light-dark(#ffffff, #1b2628);
+  --inside: light-dark(#e9f0f1, #111a1c);
+  --shelf: light-dark(#cbd9db, #33454a);
+  --ink: light-dark(#13211f, #e6efee);
+  --quiet: light-dark(#566866, #9aaead);
+  --mine: light-dark(#d3f6df, #164a39);
+  --theirs: light-dark(#ffffff, #223033);
+  --hover: light-dark(#f1f6f6, #223033);
+  --open: light-dark(#e0ecec, #2b3c40);
+  --green: #25d366;
+  --on-green: #06351a;
+  --green-ink: light-dark(#08743a, #4fe08a);
+  --read: light-dark(#1a78c8, #5bb8ff);
+  --danger: light-dark(#b3261e, #ff9b92);
+  --name-font: Bahnschrift, 'Segoe UI Variable Display', 'Segoe UI', sans-serif;
+  font: 14.5px/1.4 'Segoe UI Variable Text', 'Segoe UI', sans-serif;
+  color: var(--ink);
+  background: var(--inside);
+}
+*,
+::before,
+::after {
+  box-sizing: border-box;
+}
+html,
+body,
+#app {
+  height: 100%;
+  margin: 0;
+  overflow: hidden;
+}
+button,
+input,
+textarea {
+  font: inherit;
+  color: inherit;
+}
+button {
+  border: 0;
+  background: none;
+  padding: 0;
+  cursor: pointer;
+  text-align: inherit;
+}
+button:disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+:focus-visible {
+  outline: 2px solid var(--green-ink);
+  outline-offset: 2px;
+}
+.primary {
+  padding: 9px 18px;
+  border-radius: 8px;
+  background: var(--green);
+  color: var(--on-green);
+  font-weight: 600;
+}
+.icon {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  flex: none;
+  border-radius: 50%;
+  color: var(--quiet);
+}
+.icon:hover:not(:disabled) {
+  background: var(--hover);
+  color: var(--ink);
+}
+.clip {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}

@@ -191,8 +191,12 @@ impl WaClient for WhatsAppRust {
         id: &str,
         path: &Path,
         caption: Option<&str>,
+        quoted: Option<&str>,
     ) -> Result<()> {
         let client = self.client()?;
+        let context = quoted
+            .map(|id| self.quote(chat, id).map(Box::new))
+            .transpose()?;
         let bytes = tokio::fs::read(path)
             .await
             .with_context(|| format!("cannot read {}", path.display()))?;
@@ -205,6 +209,7 @@ impl WaClient for WhatsAppRust {
                     .await?;
                 let mut options = ImageOptions::default().with_mimetype(mime);
                 options.caption = caption;
+                options.context_info = context;
                 media::image_message(upload, options)
             }
             MessageKind::Video => {
@@ -213,6 +218,7 @@ impl WaClient for WhatsAppRust {
                     .await?;
                 let mut options = VideoOptions::default().with_mimetype(mime);
                 options.caption = caption;
+                options.context_info = context;
                 media::video_message(upload, options)
             }
             _ => {
@@ -227,6 +233,7 @@ impl WaClient for WhatsAppRust {
                     .with_mimetype(mime)
                     .with_file_name(name);
                 options.caption = caption;
+                options.context_info = context;
                 media::document_message(upload, options)
             }
         };

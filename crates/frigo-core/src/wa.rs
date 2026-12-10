@@ -72,6 +72,7 @@ pub trait WaClient: Send + Sync {
         id: &str,
         path: &Path,
         caption: Option<&str>,
+        quoted: Option<&str>,
     ) -> Result<()>;
     /// `path` is a WebP file.
     async fn send_sticker(&self, chat: &Jid, id: &str, path: &Path) -> Result<()>;

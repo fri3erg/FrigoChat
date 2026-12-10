@@ -1,13 +1,15 @@
 //! What the interface can ask for. Every command only passes the request on to the runtime.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use frigo_core::db::views::MessageView;
+use frigo_core::media;
 use frigo_core::model::{Chat, Jid};
 use frigo_core::sync::UiEvent;
 use frigo_runtime::Runtime;
 use tauri::State;
+use tauri::ipc::{InvokeBody, Request};
 
 type App<'a> = State<'a, Arc<Runtime>>;
 /// Errors are shown to the user, so they carry their causes.
@@ -20,6 +22,11 @@ fn answer<T>(result: anyhow::Result<T>) -> Answer<T> {
 #[tauri::command]
 pub async fn get_status(app: App<'_>) -> Answer<Option<UiEvent>> {
     Ok(app.status())
+}
+
+#[tauri::command]
+pub async fn get_me(app: App<'_>) -> Answer<Option<Jid>> {
+    Ok(app.me())
 }
 
 #[tauri::command]
@@ -74,14 +81,20 @@ pub async fn send_text(
 }
 
 #[tauri::command]
+pub async fn resend(app: App<'_>, chat: Jid, id: String) -> Answer<()> {
+    answer(app.resend(&chat, &id))
+}
+
+#[tauri::command]
 pub async fn send_file(
     app: App<'_>,
     chat: Jid,
     path: String,
     caption: Option<String>,
+    quoted: Option<String>,
 ) -> Answer<MessageView> {
     answer(
-        app.send_file(&chat, Path::new(&path), caption.as_deref())
+        app.send_file(&chat, Path::new(&path), caption.as_deref(), quoted)
             .await,
     )
 }
@@ -89,6 +102,49 @@ pub async fn send_file(
 #[tauri::command]
 pub async fn download_media(app: App<'_>, chat: Jid, id: String) -> Answer<String> {
     let path = answer(app.download(&chat, &id).await)?;
+    Ok(path.to_string_lossy().into_owned())
+}
+
+/// Opens the file of a message in its Windows program, or shows it in its folder when it could be a program
+/// itself.
+#[tauri::command]
+pub async fn open_media(app: App<'_>, chat: Jid, id: String) -> Answer<()> {
+    let path = answer(app.download(&chat, &id).await)?;
+    let opened = if media::opens_directly(&path) {
+        tauri_plugin_opener::open_path(&path, None::<&str>)
+    } else {
+        tauri_plugin_opener::reveal_item_in_dir(&path)
+    };
+    opened.map_err(|e| e.to_string())
+}
+
+/// Opens a web address in the browser.
+#[tauri::command]
+pub async fn open_link(url: String) -> Answer<()> {
+    if !url.starts_with("https://") && !url.starts_with("http://") {
+        return Err("not a web address".into());
+    }
+    tauri_plugin_opener::open_url(&url, None::<&str>).map_err(|e| e.to_string())
+}
+
+pub fn pasted_dir() -> PathBuf {
+    std::env::temp_dir().join("FrigoChat-pasted")
+}
+
+/// Keeps a pasted image until it is sent. Returns its path.
+#[tauri::command]
+pub async fn paste_image(request: Request<'_>) -> Answer<String> {
+    let InvokeBody::Raw(bytes) = request.body() else {
+        return Err("no image in the clipboard".into());
+    };
+    let extension = media::image_extension(bytes).ok_or("this image format cannot be sent")?;
+    let name = format!(
+        "{}.{extension}",
+        std::time::UNIX_EPOCH.elapsed().map_or(0, |d| d.as_nanos())
+    );
+    let path = pasted_dir().join(name);
+    let saved = std::fs::create_dir_all(pasted_dir()).and_then(|()| std::fs::write(&path, bytes));
+    saved.map_err(|e| e.to_string())?;
     Ok(path.to_string_lossy().into_owned())
 }
 

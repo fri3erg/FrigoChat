@@ -1,0 +1,129 @@
+// The interface with invented chats, for working on it without an account: `npm run dev`, then open
+// http://localhost:1420/demo.html. Add ?qr, ?unlinked, ?offline or ?empty for the other screens. Not part of the app.
+import { emit } from '@tauri-apps/api/event'
+import { mockIPC, mockWindows } from '@tauri-apps/api/mocks'
+import type { Chat, MessageView, UiEvent } from './lib/api'
+
+const ME = '390000000001@s.whatsapp.net'
+const ADA = '390000000002@s.whatsapp.net'
+const BRUNO = '390000000003@s.whatsapp.net'
+const GROUP = '120001@g.us'
+const now = Math.floor(Date.now() / 1000)
+
+const picture = (w: number, h: number, colour: string) =>
+  `data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}"><rect width="100%" height="100%" fill="${colour}"/><circle cx="50%" cy="50%" r="60" fill="#fff8"/></svg>`)}`
+
+let ids = 0
+function message(chat: string, sender: string, name: string, ago: number, more: Partial<MessageView> = {}): MessageView {
+  const text = more.text ?? null
+  return {
+    id: `m${++ids}`,
+    chat,
+    sender,
+    sender_name: name,
+    from_me: sender === ME,
+    ts: now - ago,
+    kind: { type: 'text' },
+    text,
+    display: text ?? '',
+    quoted_id: null,
+    quoted: null,
+    media: null,
+    status: 'read',
+    reactions: [],
+    ...more,
+  }
+}
+const media = (mime: string, size: number, state: 'ready' | 'not_downloaded' | 'failed', local_path: string | null = null) => ({ mime, size, state, local_path })
+
+const DAY = 86_400
+const store: Record<string, MessageView[]> = {
+  [GROUP]: [
+    ...Array.from({ length: 300 }, (_, i) =>
+      message(GROUP, [ADA, BRUNO, ME][i % 3], ['Ada', 'Bruno', 'Me'][i % 3], 3 * DAY - i * 60, {
+        text: i % 7 ? `Old message ${i}` : `Old message ${i}, a longer one that says the same thing a few times over so that it needs more than one line to be shown in the window.`,
+      }),
+    ),
+    message(GROUP, ADA, 'Ada', DAY + 900, { text: 'Who brings the *fridge*? See https://example.org/fridges, page 2.' }),
+    message(GROUP, ADA, 'Ada', DAY + 800, { kind: { type: 'image' }, text: 'this one?', display: 'this one?', media: media('image/png', 90_000, 'ready', picture(900, 600, '#7fb7be')) }),
+    message(GROUP, BRUNO, 'Bruno', DAY + 700, { text: 'Too big 😅', reactions: [[ADA, '😂'], [ME, '😂'], [BRUNO, '👍']] }),
+    message(GROUP, ME, 'Me', 5000, { text: 'I have a van', quoted_id: 'x', quoted: { from_me: false, sender_name: 'Ada', display: 'Who brings the fridge?' } }),
+    message(GROUP, BRUNO, 'Bruno', 4000, { kind: { type: 'voice_note', secs: 12 }, display: '🎤 Voice note (0:12) — open on phone' }),
+    message(GROUP, BRUNO, 'Bruno', 3900, { kind: { type: 'document', file_name: 'Fridge manual, final version with corrections.pdf' }, media: media('application/pdf', 2_400_000, 'not_downloaded') }),
+    message(GROUP, ADA, 'Ada', 3000, { kind: { type: 'video' }, display: '🎬 Video', media: media('video/mp4', 12_000_000, 'not_downloaded') }),
+    message(GROUP, ADA, 'Ada', 2000, { kind: { type: 'sticker' }, display: '💟 Sticker', media: media('image/webp', 30_000, 'ready', picture(300, 300, '#f2b84b')) }),
+    message(GROUP, ME, 'Me', 1000, { text: '🙏', status: 'delivered' }),
+    message(GROUP, ME, 'Me', 900, { text: 'Saturday at ten then. I need two people to carry it up the stairs, third floor, no lift.', status: 'failed' }),
+  ],
+  [ADA]: [
+    message(ADA, ADA, 'Ada', 700, { text: 'Are you home?' }),
+    message(ADA, ADA, 'Ada', 400, { kind: { type: 'call', video: false, missed: true }, display: '📞 Missed voice call — check phone' }),
+  ],
+}
+const chats: Chat[] = [
+  { jid: GROUP, name: 'Moving day', is_group: true, unread: 0, muted: false, last_ts: now - 900, last_preview: 'Saturday at ten then. I need two people to carry it' },
+  { jid: ADA, name: 'Ada', is_group: false, unread: 2, muted: false, last_ts: now - 400, last_preview: '📞 Missed voice call — check phone' },
+  ...Array.from({ length: 300 }, (_, i) => ({
+    jid: `39100${i}@s.whatsapp.net`, name: ['José', 'Carla', 'Dario', 'Elena'][i % 4] + ` ${i}`, is_group: i % 5 === 0,
+    unread: i % 11 === 0 ? i * 2 : 0, muted: i % 6 === 0, last_ts: now - (i + 1) * 40_000, last_preview: 'See you there',
+  })),
+]
+
+const screen = location.search.slice(1)
+const status: UiEvent =
+  screen === 'qr' ? { type: 'qr', data: '2@demo-code-that-links-nothing,AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=,BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=,CCCCCCCCCCCCCCCC=' }
+  : screen === 'unlinked' ? { type: 'logged_out' }
+  : screen === 'offline' ? { type: 'connection', data: { state: 'disconnected', reason: 'no internet', retry: true } }
+  : { type: 'connection', data: { state: 'connected' } }
+const say = (event: UiEvent) => emit('ui-event', event)
+
+function sent(chat: string, more: Partial<MessageView>): MessageView {
+  const m = message(chat, ME, 'Me', 0, { ts: Math.floor(Date.now() / 1000), status: 'pending', ...more })
+  const quoted = store[chat]?.find((q) => q.id === m.quoted_id)
+  if (quoted) m.quoted = { from_me: quoted.from_me, sender_name: quoted.sender_name, display: quoted.display }
+  ;(store[chat] ??= []).push(m)
+  say({ type: 'chats_changed', data: [chat] })
+  setTimeout(() => {
+    const i = store[chat].indexOf(m)
+    store[chat][i] = { ...m, status: 'sent' }
+    say({ type: 'message_updated', data: { chat, id: m.id } })
+  }, 400)
+  return m
+}
+
+mockWindows('main')
+mockIPC(
+  (command, args: any) => {
+    switch (command) {
+      case 'get_status': return status
+      case 'get_me': return ME
+      case 'list_chats': return screen === 'empty' ? [] : [...chats].sort((a, b) => b.last_ts - a.last_ts)
+      case 'get_messages': {
+        const before = (store[args.chat] ?? []).filter((m) => m.ts < (args.beforeTs ?? Infinity))
+        return before.slice(-args.limit)
+      }
+      case 'get_message': return store[args.chat].find((m) => m.id === args.id) ?? null
+      case 'open_chat': {
+        chats.find((c) => c.jid === args.chat)!.unread = 0
+        say({ type: 'chats_changed', data: [args.chat] })
+        return
+      }
+      case 'send_text': return sent(args.chat, { text: args.text, display: args.text, quoted_id: args.quoted })
+      case 'send_file': return sent(args.chat, { kind: { type: 'document', file_name: args.path }, text: args.caption, display: args.caption ?? '', quoted_id: args.quoted, media: media('', 1000, 'ready', args.path) })
+      case 'paste_image': return 'C:\\pasted.png'
+      case 'react': {
+        const all = store[args.chat]
+        const i = all.findIndex((m) => m.id === args.id)
+        const others = all[i].reactions.filter(([by]) => by !== ME)
+        all[i] = { ...all[i], reactions: args.emoji ? [...others, [ME, args.emoji]] : others }
+        say({ type: 'message_updated', data: { chat: args.chat, id: args.id } })
+        return
+      }
+      case 'download_media': throw new Error('the demo has no files')
+    }
+  },
+  { shouldMockEvents: true },
+)
+;(window as any).__TAURI_INTERNALS__.convertFileSrc = (path: string) => path
+
+await import('./main')

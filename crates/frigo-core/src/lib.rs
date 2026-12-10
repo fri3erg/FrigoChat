@@ -3,6 +3,7 @@ pub mod db;
 #[cfg(any(test, feature = "fake"))]
 pub mod fake;
 pub mod media;
+pub mod mentions;
 pub mod model;
 pub mod placeholder;
 pub mod sync;

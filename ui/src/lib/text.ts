@@ -1,0 +1,96 @@
+/** A piece of a message. Pieces are drawn as text, never as HTML. */
+export interface Piece {
+  text: string
+  bold?: true
+  italic?: true
+  strike?: true
+  code?: true
+  href?: string
+}
+
+type Style = Omit<Piece, 'text'>
+
+const URL = /\b(?:https?:\/\/|www\.)[^\s<>"]+/gi
+const CODE = /```([\s\S]+?)```|`([^`\n]+)`/g
+/** Markers count only at the edges of words, so `2*3*4` and `snake_case_name` stay as they are. */
+const MARKED = /(?<![\p{L}\p{N}*_~])([*_~])(?!\s)([^\n]*?[^\s])\1(?![\p{L}\p{N}])/gu
+const STYLES: Record<string, Style> = { '*': { bold: true }, _: { italic: true }, '~': { strike: true } }
+
+/** Splits a message into formatted pieces and links. */
+export function parse(text: string): Piece[] {
+  return split(text, CODE, {}, (m) => [{ text: m[1] ?? m[2], code: true }], links)
+}
+
+function links(text: string, style: Style): Piece[] {
+  return split(
+    text,
+    URL,
+    style,
+    (m) => {
+      const link = trimmed(m[0])
+      const href = /^www\./i.test(link) ? `https://${link}` : link
+      const rest = m[0].slice(link.length)
+      return [{ text: link, ...style, href }, ...(rest ? [{ text: rest, ...style }] : [])]
+    },
+    marked,
+  )
+}
+
+function marked(text: string, style: Style): Piece[] {
+  return split(
+    text,
+    MARKED,
+    style,
+    (m) => marked(m[2], { ...style, ...STYLES[m[1]] }),
+    (plain) => [{ text: plain, ...style }],
+  )
+}
+
+/** Handles each match with `found` and the text between matches with `between`. */
+function split(
+  text: string,
+  pattern: RegExp,
+  style: Style,
+  found: (m: RegExpMatchArray) => Piece[],
+  between: (text: string, style: Style) => Piece[],
+): Piece[] {
+  const pieces: Piece[] = []
+  let end = 0
+  for (const m of text.matchAll(pattern)) {
+    if (m.index! > end) pieces.push(...between(text.slice(end, m.index), style))
+    pieces.push(...found(m))
+    end = m.index! + m[0].length
+  }
+  if (end < text.length) pieces.push(...between(text.slice(end), style))
+  return joined(pieces)
+}
+
+/** Joins neighbours that look the same. */
+function joined(pieces: Piece[]): Piece[] {
+  const look = ({ text: _, ...style }: Piece) => JSON.stringify(style)
+  return pieces.reduce<Piece[]>((all, piece) => {
+    const last = all.at(-1)
+    if (last && !piece.href && look(last) === look(piece)) last.text += piece.text
+    else all.push({ ...piece })
+    return all
+  }, [])
+}
+
+/** A link without the punctuation that follows it in a sentence. */
+function trimmed(link: string): string {
+  for (;;) {
+    const last = link.at(-1)!
+    const unopened = last === ')' && link.split(')').length > link.split('(').length
+    if (!unopened && !/[.,;:!?'*~]/.test(last)) return link
+    link = link.slice(0, -1)
+  }
+}
+
+const EMOJI = /^\p{RGI_Emoji}$/v
+
+/** One to three emojis and nothing else. */
+export function isOnlyEmoji(text: string): boolean {
+  if (text.length > 60) return false
+  const signs = [...new Intl.Segmenter().segment(text)].map((s) => s.segment).filter((s) => s.trim())
+  return signs.length > 0 && signs.length <= 3 && signs.every((s) => EMOJI.test(s))
+}

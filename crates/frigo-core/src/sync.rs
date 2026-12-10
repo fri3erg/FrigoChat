@@ -174,7 +174,8 @@ fn known_message(conn: &Connection, msg: Message, stored: Stored) -> Result<Vec<
 }
 
 fn notification(conn: &Connection, msg: &Message) -> Result<UiEvent> {
-    let mut body = placeholder::preview(&msg.kind, msg.text.as_deref());
+    let mut body =
+        contacts::name_mentions(conn, &placeholder::preview(&msg.kind, msg.text.as_deref()));
     if msg.chat.is_group() {
         body = format!("{}: {body}", contacts::display_name(conn, &msg.sender)?);
     }
@@ -660,6 +661,28 @@ mod tests {
         assert_eq!(quoted.sender_name, "Anna");
         assert_eq!(quoted.display, "🎵 Audio — open on phone");
         assert_eq!(page[2].quoted, None);
+    }
+
+    #[test]
+    fn mentions_show_names_everywhere() {
+        let db = Db::new();
+        db.apply(name("393331112222@s.whatsapp.net", "Bea", true));
+        let mut first = msg("1", NOW);
+        first.text = Some("ask @393331112222".into());
+        let events = db.apply(WaEvent::Message(first));
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, UiEvent::Notify { body, .. } if body == "ask @Bea"))
+        );
+        assert_eq!(db.chat(ANNA).last_preview, "ask @Bea");
+
+        let mut reply = msg("2", NOW);
+        reply.quoted_id = Some("1".into());
+        db.apply(WaEvent::Message(reply));
+        let page = crate::db::views::page(&db.conn, &jid(ANNA), None, 10).unwrap();
+        assert_eq!(page[0].display, "ask @Bea");
+        assert_eq!(page[1].quoted.as_ref().unwrap().display, "ask @Bea");
     }
 
     #[test]

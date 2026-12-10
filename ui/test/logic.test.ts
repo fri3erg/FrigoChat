@@ -1,0 +1,70 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { mergeNewest } from '../src/lib/merge.ts'
+import { isOnlyEmoji, parse } from '../src/lib/text.ts'
+import { dayLabel, listTime } from '../src/lib/time.ts'
+
+const at = (y: number, m: number, d: number, h = 12, min = 0) => new Date(y, m - 1, d, h, min).getTime() / 1000
+
+test('links are found without the punctuation around them', () => {
+  assert.deepEqual(parse('see (https://a.it/x?y=1), ok'), [
+    { text: 'see (' },
+    { text: 'https://a.it/x?y=1', href: 'https://a.it/x?y=1' },
+    { text: '), ok' },
+  ])
+  assert.equal(parse('www.esn.org')[0].href, 'https://www.esn.org')
+  assert.equal(parse('https://a.it/w_(b)')[0].href, 'https://a.it/w_(b)')
+})
+
+test('WhatsApp formatting', () => {
+  assert.deepEqual(parse('a *b* _c_ ~d~ `e`'), [
+    { text: 'a ' },
+    { text: 'b', bold: true },
+    { text: ' ' },
+    { text: 'c', italic: true },
+    { text: ' ' },
+    { text: 'd', strike: true },
+    { text: ' ' },
+    { text: 'e', code: true },
+  ])
+  assert.deepEqual(parse('*_x_*'), [{ text: 'x', bold: true, italic: true }])
+  assert.deepEqual(parse('```a *b*```'), [{ text: 'a *b*', code: true }])
+})
+
+test('ordinary text is left alone', () => {
+  for (const text of ['2*3*4', 'a_b_c', '* a *', 'x * y * z', '', '~', '<b>hi</b>'])
+    assert.equal(parse(text).map((s) => s.text).join(''), text)
+  assert.deepEqual(parse('2*3*4'), [{ text: '2*3*4' }])
+})
+
+test('a link keeps its underscores', () => {
+  assert.equal(parse('https://a.it/_b_ c')[0].text, 'https://a.it/_b_')
+})
+
+test('only a few emojis alone are shown large', () => {
+  for (const text of ['😂', '❤️ 👍🏽', '👨‍👩‍👧', '🇮🇹']) assert.ok(isOnlyEmoji(text), text)
+  for (const text of ['', '1', 'ok 👍', '😂😂😂😂', '#']) assert.ok(!isOnlyEmoji(text), text)
+})
+
+test('times in the chat list', () => {
+  const now = at(2026, 12, 10, 9)
+  assert.equal(listTime(at(2026, 12, 10, 8, 5), now), '08:05')
+  assert.equal(listTime(at(2026, 12, 9, 23, 59), now), 'Yesterday')
+  assert.equal(listTime(at(2026, 12, 5), now), 'Saturday')
+  assert.equal(listTime(at(2026, 12, 3), now), '03/12/2026')
+  assert.equal(dayLabel(at(2026, 12, 10, 0), now), 'Today')
+  assert.equal(dayLabel(at(2026, 11, 2), now), '2 November 2026')
+})
+
+test('the newest page joins what is already loaded', () => {
+  const m = (id: string, ts: number) => ({ id, ts })
+  const old = [m('a', 1), m('b', 2), m('c', 3)]
+  // b changed, d is new
+  const page = [{ ...m('b', 2), changed: true }, m('c', 3), m('d', 4)]
+  assert.deepEqual(mergeNewest(old, page).map((x) => x.id), ['a', 'b', 'c', 'd'])
+  assert.equal(mergeNewest(old, page)[1], page[0])
+  // So much arrived that there is a gap: start again from the newest page.
+  assert.deepEqual(mergeNewest(old, [m('x', 8), m('y', 9)]).map((x) => x.id), ['x', 'y'])
+  assert.deepEqual(mergeNewest(old, []), [])
+  assert.deepEqual(mergeNewest([], page), page)
+})

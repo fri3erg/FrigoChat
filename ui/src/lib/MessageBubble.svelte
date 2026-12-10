@@ -1,0 +1,228 @@
+<script module lang="ts">
+  const QUICK = ['👍', '❤️', '😂', '😮', '😢', '🙏']
+</script>
+
+<script lang="ts">
+  import { react, resend, type MessageView } from './api'
+  import { hue } from './Avatar.svelte'
+  import MediaView from './MediaView.svelte'
+  import RichText from './RichText.svelte'
+  import { attempt, session } from './session.svelte'
+  import { isOnlyEmoji } from './text'
+  import Ticks from './Ticks.svelte'
+  import { clock } from './time'
+
+  interface Props {
+    message: MessageView
+    /** In a group, above the first of several messages by one person. */
+    showName: boolean
+    selected: boolean
+    onreply: () => void
+    onview: (src: string) => void
+    onsize: () => void
+  }
+  let { message, showName, selected, onreply, onview, onsize }: Props = $props()
+
+  const kind = $derived(message.kind.type)
+  const hasMedia = $derived(!!message.media && ['image', 'video', 'sticker', 'document'].includes(kind))
+  const placeholder = $derived(!hasMedia && kind !== 'text')
+  const hasText = $derived(kind !== 'sticker' && !!message.text?.trim())
+  const bare = $derived(kind === 'sticker' && hasMedia)
+  const large = $derived(kind === 'text' && isOnlyEmoji(message.display))
+  const mine = $derived(message.reactions.find(([by]) => by === session.me)?.[1])
+  const reactions = $derived([...new Set(message.reactions.map(([, emoji]) => emoji))])
+
+  let choosing = $state(false)
+  /** Choosing the same one again takes it back. */
+  function choose(emoji: string) {
+    choosing = false
+    attempt('Could not react', () => react(message.chat, message.id, emoji === mine ? '' : emoji))
+  }
+</script>
+
+<div class="row" class:mine={message.from_me}>
+  <div class="bubble" class:bare class:selected class:reacted={reactions.length}>
+    {#if showName}<div class="name" style:--hue={hue(message.sender)}>{message.sender_name}</div>{/if}
+    {#if message.quoted_id}
+      <div class="quote">
+        {#if message.quoted}
+          <strong>{message.quoted.from_me ? 'You' : message.quoted.sender_name}</strong>
+          <span>{message.quoted.display}</span>
+        {:else}
+          <span>A message that is not on this PC</span>
+        {/if}
+      </div>
+    {/if}
+    {#if hasMedia}<MediaView {message} {onview} {onsize} />{/if}
+    {#if placeholder}
+      <span class="text placeholder">{message.display}</span>
+    {:else if hasText}
+      <span class="text" class:large><RichText text={message.display} /></span>
+    {/if}
+    <span class="meta">
+      {#if message.status === 'failed'}
+        <button onclick={() => attempt('Could not send', () => resend(message.chat, message.id))}>Not sent. Try again</button>
+      {/if}
+      <time>{clock(message.ts)}</time>
+      {#if message.from_me}<Ticks status={message.status} />{/if}
+    </span>
+    {#if reactions.length}
+      <button class="reactions" title="React" onclick={() => (choosing = !choosing)}>
+        {reactions.join('')}{#if message.reactions.length > 1}<small>{message.reactions.length}</small>{/if}
+      </button>
+    {/if}
+  </div>
+  <div class="actions" class:choosing>
+    {#if choosing}
+      {#each QUICK as emoji}
+        <button class="emoji" class:chosen={emoji === mine} aria-label="React with {emoji}" onclick={() => choose(emoji)}>{emoji}</button>
+      {/each}
+      {#if mine && !QUICK.includes(mine)}
+        <button class="emoji chosen" aria-label="Remove your reaction" onclick={() => choose(mine)}>{mine}</button>
+      {/if}
+      <button class="icon" aria-label="Close" onclick={() => (choosing = false)}>✕</button>
+    {:else}
+      <button class="icon" title="Reply (Ctrl+Space)" aria-label="Reply" onclick={onreply}>
+        <svg viewBox="0 0 24 24" width="19" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M9 6 4 11l5 5M4 11h10c4 0 6 2.5 6 7" />
+        </svg>
+      </button>
+      <button class="icon" title="React" aria-label="React" onclick={() => (choosing = true)}>
+        <svg viewBox="0 0 24 24" width="19" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+          <circle cx="12" cy="12" r="8.5" />
+          <path d="M8.5 14c1.7 2.5 5.3 2.5 7 0M9.3 9.5v.1M14.7 9.5v.1" />
+        </svg>
+      </button>
+    {/if}
+  </div>
+</div>
+
+<style>
+  .row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 1px 24px;
+  }
+  .row.mine {
+    flex-direction: row-reverse;
+  }
+  .bubble {
+    position: relative;
+    max-width: min(72%, 620px);
+    padding: 6px 10px;
+    border-radius: 4px 12px 12px;
+    background: var(--theirs);
+    overflow-wrap: anywhere;
+    user-select: text;
+  }
+  .mine .bubble {
+    border-radius: 12px 4px 12px 12px;
+    background: var(--mine);
+  }
+  .bubble.bare {
+    background: none;
+  }
+  .bubble.reacted {
+    margin-bottom: 18px;
+  }
+  .bubble.selected {
+    outline: 3px solid var(--green);
+    outline-offset: 1px;
+  }
+  .name {
+    font: 600 14px/1.4 var(--name-font);
+    color: light-dark(hsl(var(--hue) 70% 30%), hsl(var(--hue) 65% 74%));
+  }
+  .quote {
+    display: flex;
+    flex-direction: column;
+    margin: 2px 0 6px;
+    padding: 5px 10px;
+    border-left: 3px solid var(--green);
+    border-radius: 4px;
+    background: color-mix(in srgb, var(--ink) 6%, transparent);
+    font-size: 13.5px;
+  }
+  .quote strong {
+    font: 600 13.5px var(--name-font);
+    color: var(--green-ink);
+  }
+  .quote span {
+    color: var(--quiet);
+  }
+  .text {
+    white-space: pre-wrap;
+  }
+  .text.large {
+    display: block;
+    font-size: 38px;
+    line-height: 1.2;
+  }
+  .placeholder {
+    font-style: italic;
+    color: var(--quiet);
+  }
+  .meta {
+    float: right;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    margin: 5px 0 -2px 12px;
+    font: 12px/1.3 var(--name-font);
+    color: var(--quiet);
+    user-select: none;
+  }
+  .meta button {
+    margin-right: 4px;
+    color: var(--danger);
+    text-decoration: underline;
+  }
+  .reactions {
+    position: absolute;
+    bottom: -17px;
+    left: 8px;
+    padding: 1px 7px;
+    border: 1px solid var(--shelf);
+    border-radius: 12px;
+    background: var(--door);
+    font-size: 14px;
+    line-height: 20px;
+    white-space: nowrap;
+  }
+  .mine .reactions {
+    left: auto;
+    right: 8px;
+  }
+  .reactions small {
+    margin-left: 4px;
+    color: var(--quiet);
+  }
+  .actions {
+    display: flex;
+    align-items: center;
+    opacity: 0;
+  }
+  .row:hover .actions,
+  .actions:focus-within,
+  .actions.choosing {
+    opacity: 1;
+  }
+  .actions.choosing {
+    padding: 2px 6px;
+    border: 1px solid var(--shelf);
+    border-radius: 22px;
+    background: var(--door);
+  }
+  .emoji {
+    width: 34px;
+    height: 34px;
+    border-radius: 50%;
+    text-align: center;
+    font-size: 20px;
+  }
+  .emoji:hover,
+  .emoji.chosen {
+    background: var(--open);
+  }
+</style>

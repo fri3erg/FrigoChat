@@ -36,13 +36,19 @@ pub fn view(conn: &Connection, message: Message) -> Result<MessageView> {
         Some(q) => Some(Quoted {
             from_me: q.from_me,
             sender_name: contacts::display_name(conn, &q.sender)?,
-            display: placeholder::preview(&q.kind, q.text.as_deref()),
+            display: contacts::name_mentions(
+                conn,
+                &placeholder::preview(&q.kind, q.text.as_deref()),
+            ),
         }),
         None => None,
     };
     Ok(MessageView {
         sender_name: contacts::display_name(conn, &message.sender)?,
-        display: placeholder::display_text(&message.kind, message.text.as_deref()),
+        display: contacts::name_mentions(
+            conn,
+            &placeholder::display_text(&message.kind, message.text.as_deref()),
+        ),
         quoted,
         message,
     })

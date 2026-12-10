@@ -79,6 +79,7 @@ impl WaClient for FakeWaClient {
         _id: &str,
         path: &Path,
         caption: Option<&str>,
+        _quoted: Option<&str>,
     ) -> Result<()> {
         let text = caption.map_or_else(|| path.display().to_string(), str::to_string);
         self.record(chat, text)

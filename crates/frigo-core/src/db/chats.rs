@@ -32,6 +32,7 @@ pub(crate) fn list_at(conn: &Connection, now: i64) -> Result<Vec<Chat>> {
         .collect::<rusqlite::Result<Vec<_>>>()?;
     for chat in &mut chats {
         chat.name = contacts::display_name(conn, &chat.jid)?;
+        chat.last_preview = contacts::name_mentions(conn, &chat.last_preview);
     }
     Ok(chats)
 }

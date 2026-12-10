@@ -195,6 +195,11 @@ impl Runtime {
         lock(&self.status).clone()
     }
 
+    /// The user's own address, once linked.
+    pub fn me(&self) -> Option<Jid> {
+        self.client.me()
+    }
+
     pub async fn logout(&self) -> Result<()> {
         self.client.logout().await
     }
@@ -277,7 +282,12 @@ impl Runtime {
         message.text = Some(text.into());
         message.quoted_id = quoted;
         let view = self.queue(message.clone())?;
-        // One at a time, in the order they were written.
+        self.dispatch_text(message);
+        Ok(view)
+    }
+
+    /// One at a time, in the order they were written.
+    fn dispatch_text(self: &Arc<Self>, message: Message) {
         lock(&self.outbox).push_back(message);
         let this = self.clone();
         tokio::spawn(async move {
@@ -290,7 +300,25 @@ impl Runtime {
                 this.finish_send(&m, sent);
             }
         });
-        Ok(view)
+    }
+
+    /// Tries again to send a message that failed. It keeps its id, so it cannot arrive twice.
+    pub fn resend(self: &Arc<Self>, chat: &Jid, id: &str) -> Result<()> {
+        let message = messages::get(&lock(&self.reader), chat, id)?.context("no such message")?;
+        ensure!(
+            message.from_me && message.status == Ack::Failed,
+            "this message was already sent"
+        );
+        self.apply(WaEvent::Ack {
+            chat: chat.clone(),
+            id: id.into(),
+            status: Ack::Pending,
+        })?;
+        match message.media.as_ref().and_then(|m| m.local_path.clone()) {
+            Some(path) => self.dispatch_file(message, path.into()),
+            None => self.dispatch_text(message),
+        }
+        Ok(())
     }
 
     /// Like [`Self::send_text`], for a file.
@@ -299,6 +327,7 @@ impl Runtime {
         chat: &Jid,
         path: &Path,
         caption: Option<&str>,
+        quoted: Option<String>,
     ) -> Result<MessageView> {
         let file = tokio::fs::metadata(path)
             .await
@@ -307,6 +336,7 @@ impl Runtime {
         let (kind, mime) = outgoing(path);
         let mut message = self.draft(chat, kind)?;
         message.text = caption.filter(|c| !c.trim().is_empty()).map(str::to_string);
+        message.quoted_id = quoted;
         message.media = Some(MediaRef {
             mime,
             size: file.len(),
@@ -324,16 +354,21 @@ impl Runtime {
             media.local_path = Some(kept.to_string_lossy().into_owned());
         }
         let view = self.queue(message.clone())?;
+        self.dispatch_file(message, kept);
+        Ok(view)
+    }
+
+    fn dispatch_file(self: &Arc<Self>, message: Message, kept: PathBuf) {
         let this = self.clone();
         tokio::spawn(async move {
             let caption = message.text.as_deref();
+            let quoted = message.quoted_id.as_deref();
             let sent = this
                 .client
-                .send_media(&message.chat, &message.id, &kept, caption)
+                .send_media(&message.chat, &message.id, &kept, caption, quoted)
                 .await;
             this.finish_send(&message, sent);
         });
-        Ok(view)
     }
 
     fn draft(&self, chat: &Jid, kind: MessageKind) -> Result<Message> {
@@ -674,6 +709,28 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn only_a_failed_message_can_be_sent_again() {
+        let mut fake = FakeWaClient::new(vec![]);
+        fake.fail_sends = true;
+        let mut app = App::new(fake);
+        let id = app.runtime.send_text(&anna(), "hello", None);
+        let id = id.unwrap().message.id;
+        app.until_updated(&id).await;
+        let dir = app.dir;
+        drop(app.runtime);
+
+        let mut app = App::in_dir(FakeWaClient::new(vec![]), dir);
+        app.runtime.resend(&anna(), &id).unwrap();
+        assert_eq!(app.message(&id).status, Ack::Pending);
+        app.until(|e| matches!(e, UiEvent::MessageUpdated { .. }))
+            .await;
+        app.until_updated(&id).await;
+        assert_eq!(app.message(&id).status, Ack::Sent);
+        assert_eq!(app.fake.sent.lock().unwrap().len(), 1);
+        assert!(app.runtime.resend(&anna(), &id).is_err());
+    }
+
+    #[tokio::test]
     async fn texts_go_out_in_the_order_they_were_written() {
         let mut app = App::new(FakeWaClient::new(vec![]));
         let mut last = String::new();
@@ -697,12 +754,13 @@ mod tests {
         std::fs::write(&original, b"jpeg").unwrap();
         let sent = app
             .runtime
-            .send_file(&anna(), &original, Some("look"))
+            .send_file(&anna(), &original, Some("look"), Some("q".into()))
             .await
             .unwrap()
             .message;
         assert_eq!(sent.kind, MessageKind::Image);
         assert_eq!(sent.text.as_deref(), Some("look"));
+        assert_eq!(sent.quoted_id.as_deref(), Some("q"));
         app.until_updated(&sent.id).await;
 
         std::fs::remove_file(&original).unwrap();
@@ -717,7 +775,7 @@ mod tests {
         let missing = app.dir.path().join("missing.pdf");
         assert!(
             app.runtime
-                .send_file(&anna(), &missing, None)
+                .send_file(&anna(), &missing, None, None)
                 .await
                 .is_err()
         );

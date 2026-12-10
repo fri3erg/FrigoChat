@@ -3,6 +3,7 @@
 use anyhow::Result;
 use rusqlite::{Connection, OptionalExtension};
 
+use crate::mentions;
 use crate::model::Jid;
 
 /// Returns whether the stored name changed. A `saved` name is never replaced by one that isn't.
@@ -19,6 +20,21 @@ pub fn put(conn: &Connection, jid: &Jid, name: &str, saved: bool) -> Result<bool
 
 /// The name to show for a person or group; the phone number when there is none.
 pub fn display_name(conn: &Connection, jid: &Jid) -> Result<String> {
+    Ok(known_name(conn, jid)?.unwrap_or_else(|| fallback_name(jid)))
+}
+
+/// Shows the people mentioned in a text by name.
+pub fn name_mentions(conn: &Connection, text: &str) -> String {
+    mentions::replace(text, |number| {
+        ["s.whatsapp.net", "lid"].iter().find_map(|server| {
+            known_name(conn, &Jid(format!("{number}@{server}")))
+                .ok()
+                .flatten()
+        })
+    })
+}
+
+fn known_name(conn: &Connection, jid: &Jid) -> Result<Option<String>> {
     let found: Option<Option<String>> = conn
         .prepare_cached(
             "SELECT coalesce(
@@ -28,7 +44,7 @@ pub fn display_name(conn: &Connection, jid: &Jid) -> Result<String> {
         )?
         .query_row([&jid.0], |r| r.get(0))
         .optional()?;
-    Ok(found.flatten().unwrap_or_else(|| fallback_name(jid)))
+    Ok(found.flatten())
 }
 
 fn fallback_name(jid: &Jid) -> String {

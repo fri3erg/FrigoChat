@@ -39,9 +39,14 @@ fn main() {
             commands::get_message,
             commands::open_chat,
             commands::close_chat,
+            commands::get_me,
             commands::send_text,
+            commands::resend,
             commands::send_file,
+            commands::paste_image,
             commands::download_media,
+            commands::open_media,
+            commands::open_link,
             commands::react,
         ])
         .run(tauri::generate_context!())
@@ -53,6 +58,8 @@ fn start(app: &mut tauri::App) -> Result<()> {
     let dir = app.path().data_dir()?.join("FrigoChat");
     std::fs::create_dir_all(&dir)?;
     log_to(&dir.join("frigochat.log"))?;
+    // Images pasted last time; the ones sent were copied.
+    let _ = std::fs::remove_dir_all(commands::pasted_dir());
     let db = dir.join("frigochat.db");
     let handle = app.handle().clone();
     let runtime = Runtime::new(

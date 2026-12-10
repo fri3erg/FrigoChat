@@ -64,6 +64,8 @@ export const onEvent = (handle: (event: UiEvent) => void) =>
 
 /** The last QR code or connection change, which may have come before this window was listening. */
 export const getStatus = () => invoke<UiEvent | null>('get_status')
+/** The user's own address, once linked. */
+export const getMe = () => invoke<Jid | null>('get_me')
 export const reconnect = () => invoke<void>('reconnect')
 export const logout = () => invoke<void>('logout')
 export const listChats = () => invoke<Chat[]>('list_chats')
@@ -74,8 +76,16 @@ export const openChat = (chat: Jid) => invoke<void>('open_chat', { chat })
 export const closeChat = () => invoke<void>('close_chat')
 export const sendText = (chat: Jid, text: string, quoted: string | null) =>
   invoke<MessageView>('send_text', { chat, text, quoted })
-export const sendFile = (chat: Jid, path: string, caption: string | null) =>
-  invoke<MessageView>('send_file', { chat, path, caption })
+export const sendFile = (chat: Jid, path: string, caption: string | null, quoted: string | null) =>
+  invoke<MessageView>('send_file', { chat, path, caption, quoted })
+/** Tries again to send a message that failed. */
+export const resend = (chat: Jid, id: string) => invoke<void>('resend', { chat, id })
+/** Keeps a pasted image until it is sent. Returns its path. */
+export const pasteImage = async (image: Blob) =>
+  invoke<string>('paste_image', new Uint8Array(await image.arrayBuffer()))
 export const downloadMedia = (chat: Jid, id: string) => invoke<string>('download_media', { chat, id })
+/** Opens the file of a message in its Windows program, downloading it first if needed. */
+export const openMedia = (chat: Jid, id: string) => invoke<void>('open_media', { chat, id })
+export const openLink = (url: string) => invoke<void>('open_link', { url })
 /** An empty emoji takes the reaction back. */
 export const react = (chat: Jid, id: string, emoji: string) => invoke<void>('react', { chat, id, emoji })
