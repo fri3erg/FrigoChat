@@ -1,14 +1,14 @@
 :root {
   color-scheme: light dark;
-  --door: light-dark(#ffffff, #1b2628);
-  --inside: light-dark(#e9f0f1, #111a1c);
-  --shelf: light-dark(#cbd9db, #33454a);
-  --ink: light-dark(#13211f, #e6efee);
-  --quiet: light-dark(#566866, #9aaead);
-  --mine: light-dark(#d3f6df, #164a39);
-  --theirs: light-dark(#ffffff, #223033);
-  --hover: light-dark(#f1f6f6, #223033);
-  --open: light-dark(#e0ecec, #2b3c40);
+  --door: light-dark(#ffffff, #06100a);
+  --inside: light-dark(#e9f0f1, #000000);
+  --shelf: light-dark(#cbd9db, #1b3827);
+  --ink: light-dark(#13211f, #e4f0e8);
+  --quiet: light-dark(#566866, #8fa899);
+  --mine: light-dark(#d3f6df, #0c4a2a);
+  --theirs: light-dark(#ffffff, #101f16);
+  --hover: light-dark(#f1f6f6, #0c1c13);
+  --open: light-dark(#e0ecec, #123321);
   --green: #25d366;
   --on-green: #06351a;
   --green-ink: light-dark(#08743a, #4fe08a);

@@ -32,7 +32,7 @@
     height: 44px;
     border-radius: 50%;
     font: 600 18px var(--name-font);
-    background: light-dark(hsl(var(--hue) 45% 88%), hsl(var(--hue) 22% 30%));
-    color: light-dark(hsl(var(--hue) 55% 28%), hsl(var(--hue) 55% 84%));
+    background: light-dark(hsl(var(--hue) 45% 88%), hsl(var(--hue) 28% 20%));
+    color: light-dark(hsl(var(--hue) 55% 28%), hsl(var(--hue) 50% 76%));
   }
 </style>

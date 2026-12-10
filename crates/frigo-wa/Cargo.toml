@@ -16,7 +16,9 @@ tokio = { version = "1", features = ["fs", "macros", "rt-multi-thread", "sync", 
 tracing = "0.1"
 # Pinned: store.rs must forward every storage method of exactly this version, and the maintainers don't
 # test on Windows. Before upgrading, re-check store.rs and repeat spikes/wa-spike/SPIKE.md.
-whatsapp-rust = { version = "=0.8.0", default-features = false, features = [
+# Unreleased code, for https://github.com/oxidezap/whatsapp-rust/issues/2233: since 7 December 2026 WhatsApp
+# refuses group messages from 0.8.0. Go back to a release once there is one after 0.8.0.
+whatsapp-rust = { git = "https://github.com/oxidezap/whatsapp-rust", rev = "29ac459e06", default-features = false, features = [
     "sqlite-storage-bundled",
     "tokio-transport",
     "tokio-native",
