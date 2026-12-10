@@ -126,8 +126,8 @@ impl Reader {
         save_newest(&db::open(&self.path)?, self.messages.values())
     }
 
-    async fn find(&mut self, text: &str) -> Result<()> {
-        // Contact names only come as a whole, so this is the one command that asks for them.
+    async fn load_contacts(&mut self) -> Result<()> {
+        // Contact names only come as a whole, so they are asked for only when needed.
         let client = self.client.clone();
         let resync = tokio::spawn(async move {
             client
@@ -143,6 +143,11 @@ impl Reader {
             eprintln!("contact names could not be refreshed");
         }
         self.save_names()?;
+        Ok(())
+    }
+
+    async fn find(&mut self, text: &str) -> Result<()> {
+        self.load_contacts().await?;
         let wanted = text.to_lowercase();
         for group in self.client.groups().list_participating().await? {
             let name = group.subject.unwrap_or_default();
@@ -171,6 +176,9 @@ impl Reader {
             .context("not a chat address: use `read_chat find` first")?;
         let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() as i64;
         let since = now - days * 86_400;
+        if self.names.values().all(|(saved, _)| saved.is_empty()) {
+            self.load_contacts().await?;
+        }
         let conn = db::open(&self.path)?;
         let newest = kv::get_secret(&conn, &format!("{NEWEST}{chat}"))?;
         let mut complete = false;
@@ -266,10 +274,7 @@ impl Reader {
                     )
                 })
                 .unwrap_or_default();
-            let body = match m.kind {
-                MessageKind::Text => m.text.clone().unwrap_or_default(),
-                _ => placeholder::preview(&m.kind, m.text.as_deref()),
-            };
+            let body = placeholder::display_text(&m.kind, m.text.as_deref());
             println!("{time} {who}{reply}: {body}");
         }
         if !complete {
