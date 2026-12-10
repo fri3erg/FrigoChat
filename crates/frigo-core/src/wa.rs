@@ -19,8 +19,21 @@ pub enum WaEvent {
     LoggedOut,
     /// Names, groups and chats from history sync.
     ChatUpsert(Chat),
-    /// New or history-synced.
+    /// The name of a person. `saved` means it comes from the user's address book, which beats the
+    /// name people choose for themselves.
+    ContactName {
+        jid: Jid,
+        name: String,
+        saved: bool,
+    },
+    Muted {
+        chat: Jid,
+        muted: bool,
+    },
+    /// New, or missed while offline.
     Message(Message),
+    /// From history sync: already accounted for in the chat's unread count, never notified.
+    History(Message),
     Ack {
         chat: Jid,
         id: String,

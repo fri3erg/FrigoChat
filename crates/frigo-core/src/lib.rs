@@ -1,3 +1,4 @@
+pub mod crypto;
 pub mod db;
 #[cfg(any(test, feature = "fake"))]
 pub mod fake;

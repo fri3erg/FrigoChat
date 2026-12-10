@@ -36,6 +36,18 @@ CREATE TABLE reactions (
     PRIMARY KEY (chat, id, sender)
 ) WITHOUT ROWID;
 
+-- What the WhatsApp adapter needs to act on a message later: the addresses exactly as received,
+-- and for media the original message, encrypted because it holds the media key.
+CREATE TABLE message_source (
+    chat       TEXT NOT NULL,
+    id         TEXT NOT NULL,
+    raw_chat   TEXT NOT NULL,
+    raw_sender TEXT NOT NULL,
+    from_me    INTEGER NOT NULL,
+    payload    BLOB,
+    PRIMARY KEY (chat, id)
+) WITHOUT ROWID;
+
 CREATE TABLE kv (
     key   TEXT PRIMARY KEY,
     value BLOB NOT NULL
