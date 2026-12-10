@@ -17,7 +17,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail};
 use frigo_core::db::{self, kv};
-use frigo_core::model::{Message, MessageKind};
+use frigo_core::model::Message;
 use frigo_core::placeholder;
 use frigo_core::wa::{WaClient, WaEvent};
 use frigo_wa::{WhatsAppRust, convert::Converter, store::EncryptedStore};
@@ -274,7 +274,7 @@ impl Reader {
                     )
                 })
                 .unwrap_or_default();
-            let body = placeholder::display_text(&m.kind, m.text.as_deref());
+            let body = self.with_mentions(&placeholder::display_text(&m.kind, m.text.as_deref()));
             println!("{time} {who}{reply}: {body}");
         }
         if !complete {
@@ -336,6 +336,29 @@ impl Reader {
             }
         }
         matches!(event, Event::HistorySync(_))
+    }
+
+    /// Mentions come as `@` and the number of an address.
+    fn with_mentions(&self, text: &str) -> String {
+        let mut parts = text.split('@');
+        let mut out = parts.next().unwrap_or_default().to_string();
+        for part in parts {
+            let end = part
+                .find(|c: char| !c.is_ascii_digit())
+                .unwrap_or(part.len());
+            let (number, rest) = part.split_at(end);
+            let known = ["lid", "s.whatsapp.net"].iter().find_map(|server| {
+                let jid = self
+                    .converter
+                    .jid(&format!("{number}@{server}").parse().ok()?)
+                    .0;
+                let name = self.name(&jid);
+                (number.len() > 5 && !name.starts_with(|c: char| c.is_ascii_digit()))
+                    .then_some(name)
+            });
+            out += &format!("@{}{rest}", known.as_deref().unwrap_or(number));
+        }
+        out
     }
 
     fn name(&self, jid: &str) -> String {
