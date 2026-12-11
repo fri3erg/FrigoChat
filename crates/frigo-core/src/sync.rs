@@ -120,6 +120,10 @@ fn store(
             chats::set_left(conn, &group, true)?;
             chat_changed(true, group)
         }
+        WaEvent::JoinedGroup(group) => {
+            chats::set_left(conn, &group, false)?;
+            chat_changed(true, group)
+        }
         WaEvent::PictureChanged(jid) => {
             pictures::expire(conn, &jid)?;
             vec![UiEvent::PictureChanged(jid)]
@@ -135,6 +139,15 @@ fn store(
             }
             stored => known_message(conn, msg, stored)?,
         },
+        WaEvent::Edited { chat, id, by, text } => {
+            let changed = messages::edit(conn, &chat, &id, &by, &text)?;
+            content_changed(conn, changed, chat, id)?
+        }
+        WaEvent::Deleted { chat, id, by } => {
+            let changed = messages::delete(conn, &chat, &id, &by)?;
+            content_changed(conn, changed, chat, id)?
+        }
+        WaEvent::Checkpoint(_) => vec![],
         WaEvent::Ack { chat, id, status } => {
             let changed = messages::raise_status(conn, &chat, &id, status)?;
             message_updated(changed, chat, id)
@@ -149,6 +162,26 @@ fn store(
             message_updated(changed, chat, id)
         }
     })
+}
+
+/// The list of chats may be showing it too.
+fn content_changed(
+    conn: &Connection,
+    changed: bool,
+    chat: Jid,
+    id: String,
+) -> Result<Vec<UiEvent>> {
+    if !changed {
+        return Ok(vec![]);
+    }
+    chats::refresh_last(conn, &chat)?;
+    Ok(vec![
+        UiEvent::MessageUpdated {
+            chat: chat.clone(),
+            id,
+        },
+        UiEvent::ChatsChanged(vec![chat]),
+    ])
 }
 
 fn message(
@@ -269,6 +302,7 @@ mod tests {
             media: None,
             status: Ack::Delivered,
             reactions: vec![],
+            edited: false,
         }
     }
 
@@ -521,7 +555,7 @@ mod tests {
             chat: jid(GROUP),
             ..msg("1", NOW)
         }));
-        assert_eq!(notification(&events), Some(("Trip", "Anna: text 1")));
+        assert_eq!(notification(&events), Some(("Trip", "~Anna: text 1")));
         assert!(db.chat(GROUP).is_group);
     }
 
@@ -534,7 +568,7 @@ mod tests {
         assert!(chats::list_at(&db.conn, NOW).unwrap().is_empty());
 
         db.apply(WaEvent::Message(msg("1", NOW)));
-        assert_eq!(db.chat(ANNA).name, "~anna~");
+        assert_eq!(db.chat(ANNA).name, "~~anna~");
         db.apply(name(ANNA, "Anna Rossi", true));
         assert_eq!(db.apply(name(ANNA, "~anna~", false)), vec![]);
         assert_eq!(db.chat(ANNA).name, "Anna Rossi");
@@ -827,5 +861,64 @@ mod tests {
             let now_readable = db.message(GROUP, "1").kind == MessageKind::Text;
             assert_eq!(now_readable, replaced, "{sender}");
         }
+    }
+
+    #[test]
+    fn only_the_sender_can_edit_or_delete_a_message() {
+        let db = Db::new();
+        db.apply(WaEvent::Message(msg("1", NOW)));
+        let edit = |by: &str, text: &str| WaEvent::Edited {
+            chat: jid(ANNA),
+            id: "1".into(),
+            by: jid(by),
+            text: text.into(),
+        };
+        let delete = |by: &str| WaEvent::Deleted {
+            chat: jid(ANNA),
+            id: "1".into(),
+            by: jid(by),
+        };
+        assert!(db.apply(edit("392@s.whatsapp.net", "fake")).is_empty());
+        assert!(db.apply(delete("392@s.whatsapp.net")).is_empty());
+        assert_eq!(db.message(ANNA, "1"), msg("1", NOW));
+
+        assert_eq!(db.apply(edit(ANNA, "at 6")).len(), 2);
+        let edited = db.message(ANNA, "1");
+        assert_eq!(
+            (edited.text.as_deref(), edited.edited),
+            (Some("at 6"), true)
+        );
+        assert_eq!(db.chat(ANNA).last_preview, "at 6");
+        assert!(db.apply(edit(ANNA, "at 6")).is_empty(), "the same again");
+
+        db.apply(delete(ANNA));
+        let deleted = db.message(ANNA, "1");
+        assert_eq!((deleted.kind, deleted.text), (MessageKind::Deleted, None));
+        db.apply(edit(ANNA, "back"));
+        db.apply(WaEvent::Message(msg("1", NOW)));
+        assert_eq!(db.message(ANNA, "1").text, None, "it stays deleted");
+        assert_eq!(db.chat(ANNA).last_preview, "🚫 Deleted message");
+    }
+
+    #[test]
+    fn names_people_chose_themselves_are_marked() {
+        let db = Db::new();
+        db.apply(WaEvent::Message(msg("1", NOW)));
+        db.apply(name(ANNA, "Mamma", false));
+        assert_eq!(db.chat(ANNA).name, "~Mamma");
+        db.apply(name(ANNA, "Anna", true));
+        assert_eq!(db.chat(ANNA).name, "Anna");
+    }
+
+    #[test]
+    fn a_group_can_be_joined_again() {
+        let db = Db::new();
+        let mut in_group = msg("1", NOW);
+        in_group.chat = jid(GROUP);
+        db.apply(WaEvent::Message(in_group));
+        db.apply(WaEvent::LeftGroup(jid(GROUP)));
+        assert!(db.chat(GROUP).left);
+        db.apply(WaEvent::JoinedGroup(jid(GROUP)));
+        assert!(!db.chat(GROUP).left);
     }
 }

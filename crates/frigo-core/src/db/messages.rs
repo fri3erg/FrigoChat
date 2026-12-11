@@ -7,7 +7,7 @@ use serde::Deserialize;
 use crate::model::{Ack, Jid, MediaRef, MediaState, Message, MessageKind, UNDECRYPTABLE};
 
 const COLUMNS: &str = "id, chat, sender, from_me, ts, kind, text, quoted_id, \
-                       media_mime, media_size, media_path, media_state, status";
+                       media_mime, media_size, media_path, media_state, status, edited";
 
 #[derive(Debug, PartialEq)]
 pub enum Stored {
@@ -45,7 +45,7 @@ fn write(conn: &Connection, msg: &Message) -> Result<()> {
     let media = msg.media.as_ref();
     conn.prepare_cached(&format!(
         "INSERT INTO messages ({COLUMNS})
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
          ON CONFLICT (chat, id) DO UPDATE SET
              sender = excluded.sender, kind = excluded.kind, text = excluded.text,
              quoted_id = excluded.quoted_id, media_mime = excluded.media_mime,
@@ -66,6 +66,7 @@ fn write(conn: &Connection, msg: &Message) -> Result<()> {
         media.and_then(|m| m.local_path.as_ref()),
         media.map(|m| state_name(m.state)),
         msg.status as i64,
+        msg.edited,
     ])?;
     Ok(())
 }
@@ -102,6 +103,44 @@ pub fn set_media(
     )?
     .execute((&chat.0, id, state_name(state), path))?;
     Ok(())
+}
+
+/// Changes the text of a message, if `by` wrote it: ids are chosen by senders. Returns whether it did.
+pub fn edit(conn: &Connection, chat: &Jid, id: &str, by: &Jid, text: &str) -> Result<bool> {
+    let changed = conn.execute(
+        "UPDATE messages SET text = ?4, edited = 1
+         WHERE chat = ?1 AND id = ?2 AND sender = ?3 AND text IS NOT ?4 AND kind <> ?5",
+        (
+            &chat.0,
+            id,
+            &by.0,
+            text,
+            serde_json::to_string(&MessageKind::Deleted)?,
+        ),
+    )?;
+    Ok(changed > 0)
+}
+
+/// Empties a message, if `by` wrote it. Returns whether it did.
+pub fn delete(conn: &Connection, chat: &Jid, id: &str, by: &Jid) -> Result<bool> {
+    let changed = conn.execute(
+        "UPDATE messages SET kind = ?4, text = NULL, quoted_id = NULL, media_mime = NULL,
+             media_size = NULL, media_path = NULL, media_state = NULL, edited = 0
+         WHERE chat = ?1 AND id = ?2 AND sender = ?3 AND kind <> ?4",
+        (
+            &chat.0,
+            id,
+            &by.0,
+            serde_json::to_string(&MessageKind::Deleted)?,
+        ),
+    )?;
+    if changed > 0 {
+        conn.execute(
+            "DELETE FROM reactions WHERE chat = ?1 AND id = ?2",
+            (&chat.0, id),
+        )?;
+    }
+    Ok(changed > 0)
 }
 
 /// Corrects what was still going on when the app was last closed. Call once, at start.
@@ -241,6 +280,7 @@ fn read(r: &Row) -> Result<Message> {
         media,
         status: parse_status(r.get("status")?)?,
         reactions: Vec::new(),
+        edited: r.get("edited")?,
     })
 }
 

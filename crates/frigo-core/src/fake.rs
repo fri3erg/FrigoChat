@@ -212,6 +212,7 @@ mod tests {
             }),
             status: Ack::Delivered,
             reactions: vec![],
+            edited: false,
         };
         let mut fake = FakeWaClient::new(vec![]);
 

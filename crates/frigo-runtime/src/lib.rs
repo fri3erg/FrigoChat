@@ -18,7 +18,7 @@ use frigo_core::model::{Ack, Chat, Jid, MediaRef, MediaState, Message, MessageKi
 use frigo_core::sync::{self, ConnState, UiEvent};
 use frigo_core::unix_now;
 use frigo_core::wa::{Picture, WaClient, WaEvent};
-use rusqlite::{Connection, ErrorCode};
+use rusqlite::Connection;
 use tokio::sync::mpsc::Receiver;
 use tokio::sync::{Notify, Semaphore};
 
@@ -160,6 +160,11 @@ impl Runtime {
                 }
                 tokio::time::sleep(Duration::from_secs(1)).await;
             };
+            for event in &batch {
+                if let WaEvent::Checkpoint(checkpoint) = event {
+                    checkpoint.reached();
+                }
+            }
             let connected = changes.contains(&UiEvent::Connection(ConnState::Connected));
             self.announce(changes);
             if connected {
@@ -180,7 +185,7 @@ impl Runtime {
         for event in batch {
             match sync::apply(&tx, event.clone(), active.as_ref()) {
                 Ok(new) => changes.extend(new),
-                Err(e) if is_temporary(&e) => return Err(e),
+                Err(e) if db::is_temporary(&e) => return Err(e),
                 Err(e) => tracing::error!("skipped an event that cannot be stored: {e:#}"),
             }
         }
@@ -547,6 +552,7 @@ impl Runtime {
             media: None,
             status: Ack::Pending,
             reactions: Vec::new(),
+            edited: false,
         })
     }
 
@@ -756,21 +762,6 @@ fn merge(changes: Vec<UiEvent>) -> Vec<UiEvent> {
     merged
 }
 
-/// Whether storing the same thing again later can work.
-fn is_temporary(e: &anyhow::Error) -> bool {
-    matches!(
-        e.downcast_ref::<rusqlite::Error>()
-            .and_then(rusqlite::Error::sqlite_error_code),
-        Some(
-            ErrorCode::DatabaseBusy
-                | ErrorCode::DatabaseLocked
-                | ErrorCode::DiskFull
-                | ErrorCode::SystemIoFailure
-                | ErrorCode::OutOfMemory
-        )
-    )
-}
-
 /// Where the file of a message is kept: `<chat>/<id>.<type>`, or `<chat>/<id>-<name>` for documents.
 /// Senders choose the ids and names, so both are cleaned.
 fn media_path(dir: &Path, message: &Message) -> PathBuf {
@@ -919,6 +910,7 @@ mod tests {
             media: None,
             status: Ack::Delivered,
             reactions: vec![],
+            edited: false,
         }
     }
 
@@ -1429,5 +1421,18 @@ mod tests {
         };
         assert_eq!(ids(Gallery::Pictures), ["video", "photo"]);
         assert_eq!(ids(Gallery::Files), ["pdf"]);
+    }
+
+    #[tokio::test]
+    async fn a_checkpoint_is_reached_when_everything_before_it_is_stored() {
+        let (checkpoint, stored) = frigo_core::wa::Checkpoint::new();
+        let events = vec![WaEvent::Message(msg("1")), WaEvent::Checkpoint(checkpoint)];
+        let app = App::new(FakeWaClient::new(events));
+        let stored = async {
+            stored.await.unwrap();
+            app.message("1")
+        };
+        let (_, message) = tokio::join!(app.runtime.session(), stored);
+        assert_eq!(message.text.as_deref(), Some("text 1"));
     }
 }

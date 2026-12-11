@@ -82,6 +82,7 @@ mod tests {
             media: None,
             status: Ack::Delivered,
             reactions: vec![],
+            edited: false,
         }
     }
 

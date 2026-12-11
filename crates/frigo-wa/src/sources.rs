@@ -207,7 +207,8 @@ pub fn read_batches(db: &Connection, chat: &Jid, ids: &[String]) -> Result<Vec<R
             .query_row((&chat.0, id), |r| Ok((r.get(0)?, r.get(1)?)))
             .optional()?;
         if let Some((raw_chat, raw_sender)) = found {
-            let sender = chat.is_group().then_some(raw_sender);
+            let shared = chat.is_group() || raw_chat.ends_with("@broadcast");
+            let sender = shared.then_some(raw_sender);
             batches
                 .entry((raw_chat, sender))
                 .or_default()

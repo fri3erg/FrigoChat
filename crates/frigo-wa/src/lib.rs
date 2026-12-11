@@ -5,7 +5,7 @@ pub mod map;
 mod sources;
 pub mod store;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -14,11 +14,12 @@ use std::time::Duration;
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use async_trait::async_trait;
 use frigo_core::media::outgoing;
-use frigo_core::model::{Jid, Message, MessageKind};
-use frigo_core::wa::{Picture, WaClient, WaEvent};
+use frigo_core::model::{Ack, Jid, Message, MessageKind};
+use frigo_core::wa::{Checkpoint, Picture, WaClient, WaEvent};
 use frigo_core::{db, unix_now, wa};
 use rusqlite::Connection;
-use tokio::sync::mpsc::Sender;
+use tokio::sync::mpsc::{Sender, UnboundedSender};
+use tokio::sync::{mpsc, oneshot};
 use whatsapp_rust::RunCompletionReason;
 use whatsapp_rust::bot::{Bot, BotRunOutcome};
 use whatsapp_rust::download::{Downloadable, MediaType};
@@ -29,14 +30,15 @@ use whatsapp_rust::prelude::{
     ChannelEventHandler, Client, Event, MessageExt, MessageId, MessageRef,
 };
 use whatsapp_rust::store::traits::ProtocolStore;
-use whatsapp_rust::types::events::DecryptFailMode;
+use whatsapp_rust::types::events::{DecryptFailMode, InboundMessage};
 use whatsapp_rust::wacore::proto_helpers::build_quote_context_with_info;
 use whatsapp_rust::wacore::stanza::groups::GroupNotificationAction;
 use whatsapp_rust::wacore::store::DevicePropsOverride;
 use whatsapp_rust::waproto::{protobuf::MessageField, whatsapp as proto};
 use whatsapp_rust::{
-    AppStateResyncMode, ProfilePictureLookup, ProfilePictureRequest, ProfilePictureTarget,
-    ProfilePictureType, SendOptions, SendRequest, WAPatchName, message_range,
+    AppStateResyncMode, HookResult, InboundDurabilityHook, ProfilePictureLookup,
+    ProfilePictureRequest, ProfilePictureTarget, ProfilePictureType, SendOptions, SendRequest,
+    WAPatchName, message_range,
 };
 
 use crate::convert::{Converted, Converter, Source};
@@ -47,6 +49,8 @@ const DEVICE_NAME: &str = "FrigoChat";
 /// Each round shows about six QR codes over two to three minutes. Then give up rather than keep
 /// reconnecting for ever from an app nobody is looking at.
 const QR_ROUNDS: u32 = 10;
+/// How long to wait until WhatsApp confirms a message.
+const ANSWER_WITHIN: Duration = Duration::from_secs(30);
 /// Set once the chats pinned and archived on the phone are known here. Earlier versions ignored them.
 const CHAT_STATES_KNOWN: &str = "wa.chat_states_known";
 
@@ -55,12 +59,20 @@ pub struct WhatsAppRust {
     shared: Arc<Shared>,
 }
 
+struct Waiting {
+    chat: Jid,
+    /// Takes the error code, if WhatsApp refused the message.
+    answered: oneshot::Sender<Option<String>>,
+}
+
 #[derive(Default)]
 struct Shared {
     client: Mutex<Option<Arc<Client>>>,
     db: Mutex<Option<Connection>>,
     /// The ways to download each of the user's stickers.
     stickers: Mutex<HashMap<String, Vec<proto::message::StickerMessage>>>,
+    /// Messages that WhatsApp has not confirmed yet, by id.
+    waiting: Mutex<HashMap<String, Waiting>>,
     running: AtomicBool,
     logging_out: AtomicBool,
 }
@@ -98,9 +110,22 @@ impl WhatsAppRust {
         let to: whatsapp_rust::Jid = chat.0.parse().context("not a WhatsApp address")?;
         let payload = convert::payload(&message);
         let options = SendOptions::default().with_message_id(MessageId::new(id)?);
-        let sent = client
+        let (answered, answer) = oneshot::channel();
+        let waiting = Waiting {
+            chat: chat.clone(),
+            answered,
+        };
+        lock(&self.shared.waiting).insert(id.into(), waiting);
+        let sent = match client
             .send(SendRequest::new(&to, message).with_options(options))
-            .await?;
+            .await
+        {
+            Ok(sent) => sent,
+            Err(e) => {
+                lock(&self.shared.waiting).remove(id);
+                return Err(e.into());
+            }
+        };
         let me = client
             .lid()
             .or_else(|| client.pn())
@@ -117,7 +142,13 @@ impl WhatsAppRust {
         if let Err(e) = self.with_db(|db| sources::put_all(db, &[source])) {
             tracing::error!("could not record a sent message: {e:#}");
         }
-        Ok(())
+        // So far it was only written to the connection, which may be dead.
+        match tokio::time::timeout(ANSWER_WITHIN, answer).await {
+            Ok(Ok(None)) => Ok(()),
+            Ok(Ok(Some(code))) => bail!("WhatsApp refused the message (error {code})"),
+            Ok(Err(_)) => bail!("the connection was lost before WhatsApp had the message"),
+            Err(_) => bail!("WhatsApp did not confirm the message"),
+        }
     }
 
     /// The address the phone knows a chat by, and its newest message.
@@ -199,6 +230,7 @@ impl WaClient for WhatsAppRust {
             converter: Converter::default(),
             connected: false,
             groups_named: false,
+            stored: HashSet::new(),
         };
         tokio::spawn(link.run());
         Ok(())
@@ -506,6 +538,29 @@ struct Link {
     converter: Converter,
     connected: bool,
     groups_named: bool,
+    /// Messages already stored through the [`Inbox`], which the library announces a second time.
+    stored: HashSet<(String, String)>,
+}
+
+/// Messages are confirmed to WhatsApp only once they are stored here. Otherwise the ones being stored when the
+/// app ends would be lost: WhatsApp sends each message until it is confirmed, and then never again.
+struct Inbox(UnboundedSender<Delivery>);
+
+struct Delivery {
+    messages: Vec<InboundMessage>,
+    stored: oneshot::Sender<()>,
+}
+
+#[async_trait]
+impl InboundDurabilityHook for Inbox {
+    async fn on_messages(&self, _client: Arc<Client>, batch: &[InboundMessage]) -> HookResult {
+        let (stored, wait) = oneshot::channel();
+        let messages = batch.to_vec();
+        self.0
+            .send(Delivery { messages, stored })
+            .map_err(|_| "the connection has ended")?;
+        Ok(wait.await?)
+    }
 }
 
 impl Link {
@@ -516,6 +571,7 @@ impl Link {
         };
         tracing::warn!("WhatsApp connection stopped: {reason}");
         lock(&self.shared.client).take();
+        lock(&self.shared.waiting).clear();
         self.shared.running.store(false, Ordering::SeqCst);
         self.emit(WaEvent::Disconnected { reason, retry }).await;
     }
@@ -545,11 +601,13 @@ impl Link {
     async fn session(&mut self) -> Result<End> {
         self.connected = false;
         self.shared.logging_out.store(false, Ordering::SeqCst);
+        let (deliver, mut inbox) = mpsc::unbounded_channel();
         let bot = Bot::builder()
             .with_backend_arc(self.store.clone())
             .with_device_props(DevicePropsOverride::new().with_os(DEVICE_NAME))
             // Announcing "available" all day would show the user as online and silence their phone.
             .with_presence_policy(PresencePolicy::Manual)
+            .with_inbound_durability_hook(Inbox(deliver))
             .build()
             .await?;
         let client = bot.client();
@@ -568,6 +626,7 @@ impl Link {
         let outcome = loop {
             tokio::select! {
                 biased;
+                Some(delivery) = inbox.recv() => self.deliver(delivery).await,
                 event = queue.recv() => match event {
                     Ok(event) => self.handle(&client, &event, &mut end).await?,
                     Err(_) => break (&mut handle).await,
@@ -606,11 +665,23 @@ impl Link {
             Event::Connected(_) | Event::OfflineSyncCompleted(_) => self.on_connected(client).await,
             Event::Disconnected(_) => {
                 self.connected = false;
+                lock(&self.shared.waiting).clear();
                 self.emit(WaEvent::Disconnected {
                     reason: "connection lost, reconnecting".into(),
                     retry: true,
                 })
                 .await;
+            }
+            Event::ServerAck(ack) if ack.class.as_deref().is_none_or(|c| c == "message") => {
+                let waiting = lock(&self.shared.waiting).remove(&ack.id);
+                if let Some(Waiting { chat, answered }) = waiting
+                    && answered.send(ack.error.clone()).is_err()
+                    && ack.error.is_none()
+                {
+                    // It took so long that the message is shown as not sent.
+                    let (id, status) = (ack.id.clone(), Ack::Sent);
+                    self.emit(WaEvent::Ack { chat, id, status }).await;
+                }
             }
             Event::LoggedOut(_) => *end = Some(End::Unlinked),
             Event::TemporaryBan(_) => {
@@ -625,22 +696,24 @@ impl Link {
             }
             Event::Messages(batch) => {
                 for item in batch.messages.iter() {
-                    let converted = self.converter.message(&item.message, &item.info);
-                    self.publish(converted).await?;
+                    if !self.stored.remove(&key(item)) {
+                        let converted = self.converter.message(&item.message, &item.info);
+                        self.publish(converted).await;
+                    }
                 }
             }
             Event::UndecryptableMessage(m)
                 if !matches!(m.decrypt_fail_mode, DecryptFailMode::Hide) =>
             {
                 let converted = self.converter.undecryptable(&m.info);
-                self.publish(converted).await?;
+                self.publish(converted).await;
             }
             Event::HistorySync(sync) => {
                 // Large: decoding and encrypting a chunk would otherwise stall other tasks.
                 let converted =
                     tokio::task::block_in_place(|| sync.get().map(|s| self.converter.history(s)));
                 match converted {
-                    Some(converted) => self.publish(converted).await?,
+                    Some(converted) => self.publish(converted).await,
                     None => tracing::error!("a part of the chat history could not be read"),
                 }
             }
@@ -665,7 +738,7 @@ impl Link {
                     stickers,
                     ..Default::default()
                 })
-                .await?;
+                .await;
             }
             Event::MuteUpdate(update) => self.emit(self.converter.mute(update)).await,
             Event::PinUpdate(update) => self.emit(self.converter.pin(update)).await,
@@ -675,12 +748,33 @@ impl Link {
                 self.emit(WaEvent::PictureChanged(jid)).await;
             }
             Event::GroupUpdate(update) => {
-                if let GroupNotificationAction::Subject { subject, .. } = &*update.action {
-                    self.emit(group_name(&self.converter.jid(&update.group_jid), subject))
-                        .await;
+                let group = self.converter.jid(&update.group_jid);
+                match &*update.action {
+                    GroupNotificationAction::Subject { subject, .. } => {
+                        self.emit(group_name(&group, subject)).await;
+                    }
+                    GroupNotificationAction::Create { .. } => self.joined(client, group),
+                    GroupNotificationAction::Add { participants, .. }
+                        if self.converter.includes_me(participants) =>
+                    {
+                        self.joined(client, group);
+                    }
+                    GroupNotificationAction::Remove { participants, .. }
+                        if self.converter.includes_me(participants) =>
+                    {
+                        self.emit(WaEvent::LeftGroup(group)).await;
+                    }
+                    GroupNotificationAction::Delete { .. } => {
+                        self.emit(WaEvent::LeftGroup(group)).await;
+                    }
+                    _ => {}
                 }
             }
-            Event::IncomingCall(call) => self.converter.ringing(call),
+            Event::IncomingCall(call) => {
+                if let Some(event) = self.converter.call(call) {
+                    self.emit(event).await;
+                }
+            }
             Event::MissedCall(call) => {
                 let event = self.converter.missed_call(call);
                 self.emit(event).await;
@@ -720,8 +814,58 @@ impl Link {
         }
     }
 
+    /// The user is in this group from now on.
+    fn joined(&self, client: &Arc<Client>, group: Jid) {
+        let (client, events) = (client.clone(), self.events.clone());
+        // Not here: the answer may come only after the events that are waiting.
+        tokio::spawn(async move {
+            let _ = events.send(WaEvent::JoinedGroup(group.clone())).await;
+            let Ok(raw) = group.0.parse() else { return };
+            match client.groups().fetch_metadata(&raw).await {
+                Ok(found) => {
+                    if let Some(subject) = &found.subject {
+                        let _ = events.send(group_name(&group, subject)).await;
+                    }
+                }
+                Err(e) => tracing::warn!("could not get the name of a new group: {e}"),
+            }
+        });
+    }
+
+    async fn deliver(&mut self, delivery: Delivery) {
+        if self.stored.len() > 10_000 {
+            // Left over from connections that ended in between. A repeated message changes nothing.
+            self.stored.clear();
+        }
+        for item in &delivery.messages {
+            let converted = self.converter.message(&item.message, &item.info);
+            self.publish(converted).await;
+            self.stored.insert(key(item));
+        }
+        let (checkpoint, reached) = Checkpoint::new();
+        self.emit(WaEvent::Checkpoint(checkpoint)).await;
+        tokio::spawn(async move {
+            if reached.await.is_ok() {
+                let _ = delivery.stored.send(());
+            }
+        });
+    }
+
     /// Records how to act on the messages before announcing them.
-    async fn publish(&mut self, converted: Converted) -> Result<()> {
+    async fn publish(&mut self, converted: Converted) {
+        while let Err(e) = self.record(&converted) {
+            tracing::error!("could not record messages: {e:#}");
+            if !db::is_temporary(&e) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+        for event in converted.events {
+            self.emit(event).await;
+        }
+    }
+
+    fn record(&self, converted: &Converted) -> Result<()> {
         if !converted.sources.is_empty() || !converted.stickers.is_empty() {
             tokio::task::block_in_place(|| {
                 let mut db = lock(&self.shared.db);
@@ -732,9 +876,6 @@ impl Link {
                 sources::put_all(db, &converted.sources)?;
                 sources::put_stickers(db, &converted.stickers)
             })?;
-        }
-        for event in converted.events {
-            self.emit(event).await;
         }
         Ok(())
     }
@@ -760,6 +901,12 @@ async fn learn_chat_states(db_path: PathBuf, client: Arc<Client>) {
     if let Err(e) = learn.await {
         tracing::warn!("could not get the pinned and archived chats: {e:#}");
     }
+}
+
+fn key(item: &InboundMessage) -> (String, String) {
+    let source = &item.info.source;
+    let from = format!("{} {}", source.chat, source.sender);
+    (from, item.info.id.to_string())
 }
 
 fn group_name(jid: &Jid, subject: &str) -> wa::WaEvent {

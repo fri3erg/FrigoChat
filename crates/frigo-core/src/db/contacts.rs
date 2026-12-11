@@ -18,7 +18,8 @@ pub fn put(conn: &Connection, jid: &Jid, name: &str, saved: bool) -> Result<bool
     Ok(changed > 0)
 }
 
-/// The name to show for a person or group; the phone number when there is none.
+/// The name to show for a person or group; the phone number when there is none. A name that people chose for
+/// themselves starts with `~`, because anybody can call themselves anything.
 pub fn display_name(conn: &Connection, jid: &Jid) -> Result<String> {
     Ok(known_name(conn, jid)?.unwrap_or_else(|| fallback_name(jid)))
 }
@@ -40,7 +41,7 @@ fn known_name(conn: &Connection, jid: &Jid) -> Result<Option<String>> {
             "SELECT coalesce(
                  (SELECT name FROM contacts WHERE jid = ?1 AND saved),
                  (SELECT nullif(name, '') FROM chats WHERE jid = ?1),
-                 (SELECT name FROM contacts WHERE jid = ?1))",
+                 (SELECT '~' || name FROM contacts WHERE jid = ?1))",
         )?
         .query_row([&jid.0], |r| r.get(0))
         .optional()?;
@@ -51,6 +52,7 @@ fn fallback_name(jid: &Jid) -> String {
     match jid.0.split_once('@') {
         Some((number, "s.whatsapp.net")) => format!("+{number}"),
         Some((_, "g.us")) => "Group".into(),
+        Some((_, "broadcast")) => "Broadcast list".into(),
         _ => "Unknown".into(),
     }
 }

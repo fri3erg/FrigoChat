@@ -31,6 +31,7 @@ function message(chat: string, sender: string, name: string, ago: number, more: 
     media: null,
     status: 'read',
     reactions: [],
+    edited: false,
     ...more,
   }
 }
@@ -49,6 +50,8 @@ const store: Record<string, MessageView[]> = {
     ...['#b56576', '#355070', '#6d597a', '#588157', '#e0a458'].map((c, i) => message(GROUP, BRUNO, 'Bruno', 2 * DAY + i * 60, { kind: { type: 'image' }, media: media('image/jpeg', 90_000, i === 2 ? 'failed' : 'ready', i === 2 ? null : picture(800, 800 - i * 90, c)) })),
     message(GROUP, BRUNO, 'Bruno', DAY + 700, { text: 'Too big 😅', reactions: [[ADA, '😂'], [ME, '😂'], [BRUNO, '👍']] }),
     message(GROUP, ME, 'Me', 5000, { text: 'I have a van', quoted_id: 'x', quoted: { from_me: false, sender_name: 'Ada', display: 'Who brings the fridge?' } }),
+    message(GROUP, BRUNO, 'Bruno', 4500, { text: 'Ten, not nine', edited: true }),
+    message(GROUP, BRUNO, 'Bruno', 4400, { kind: { type: 'deleted' }, display: '🚫 Deleted message' }),
     message(GROUP, BRUNO, 'Bruno', 4000, { kind: { type: 'voice_note', secs: 12 }, display: '🎤 Voice note (0:12) — open on phone' }),
     message(GROUP, BRUNO, 'Bruno', 3900, { kind: { type: 'document', file_name: 'Fridge manual, final version with corrections.pdf' }, media: media('application/pdf', 2_400_000, 'not_downloaded') }),
     message(GROUP, ADA, 'Ada', 3000, { kind: { type: 'video' }, display: '🎬 Video', media: media('video/mp4', 12_000_000, 'not_downloaded') }),

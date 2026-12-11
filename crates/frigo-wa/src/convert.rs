@@ -1,10 +1,11 @@
 //! Turns library events into the app's events.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use base64::{Engine, prelude::BASE64_STANDARD};
 use frigo_core::mentions;
 use frigo_core::model::{Ack, Chat, Jid, Message, MessageKind, UNDECRYPTABLE};
+use frigo_core::unix_now;
 use frigo_core::wa::WaEvent;
 use whatsapp_rust::Server;
 use whatsapp_rust::prelude::MessageExt;
@@ -15,10 +16,11 @@ use whatsapp_rust::types::events::{
 };
 use whatsapp_rust::types::message::{MessageInfo, MessageSource};
 use whatsapp_rust::types::presence::ReceiptType;
+use whatsapp_rust::wacore::stanza::groups::GroupParticipantInfo;
 use whatsapp_rust::wacore_binary::JidExt;
 use whatsapp_rust::waproto::{protobuf::Message as _, whatsapp as wa};
 
-use crate::map;
+use crate::map::{self, Change};
 
 type LibJid = whatsapp_rust::Jid;
 
@@ -58,7 +60,15 @@ pub struct Converted {
 pub struct Converter {
     phone_of_lid: HashMap<String, String>,
     me: Option<Jid>,
-    ringing_video: HashSet<String>,
+    /// Calls that are ringing, by id.
+    ringing: HashMap<String, Ringing>,
+}
+
+struct Ringing {
+    chat: Jid,
+    from: Jid,
+    video: bool,
+    ts: i64,
 }
 
 impl Converter {
@@ -84,6 +94,22 @@ impl Converter {
         }
     }
 
+    /// Whether the user is one of these members.
+    pub fn includes_me(&self, members: &[GroupParticipantInfo]) -> bool {
+        members.iter().any(|m| {
+            let addresses = [Some(&m.jid), m.phone_number.as_ref()];
+            (addresses.into_iter().flatten()).any(|a| Some(self.jid(a)) == self.me)
+        })
+    }
+
+    /// The chat a message belongs to. One sent to a broadcast list is an ordinary message for those who get it.
+    fn chat_of(&self, source: &MessageSource) -> Jid {
+        match &source.broadcast_list_owner {
+            Some(_) if !source.is_from_me => self.jid(&source.sender),
+            _ => self.jid(&source.chat),
+        }
+    }
+
     /// The app's id for an address.
     pub fn jid(&self, raw: &LibJid) -> Jid {
         let user = raw.to_user_jid();
@@ -98,8 +124,12 @@ impl Converter {
     /// People are known by phone number, so mentions of their private id would stay numbers.
     fn mention_by_phone(&self, message: &mut Message) {
         if let Some(text) = &mut message.text {
-            *text = mentions::replace(text, |lid| self.phone_of_lid.get(lid).cloned());
+            *text = self.by_phone(text);
         }
+    }
+
+    fn by_phone(&self, text: &str) -> String {
+        mentions::replace(text, |lid| self.phone_of_lid.get(lid).cloned())
     }
 
     fn learn_source(&mut self, source: &MessageSource) {
@@ -119,7 +149,7 @@ impl Converter {
         if !is_chat(&info.source.chat) {
             return out;
         }
-        let (chat, sender) = (self.jid(&info.source.chat), self.jid(&info.source.sender));
+        let (chat, sender) = (self.chat_of(&info.source), self.jid(&info.source.sender));
         if !info.source.is_from_me && !info.push_name.is_empty() {
             out.events.push(WaEvent::ContactName {
                 jid: sender.clone(),
@@ -135,6 +165,27 @@ impl Converter {
                 reaction.text.as_deref(),
             ));
             return out;
+        }
+        match map::change(msg) {
+            Some(Change::Edit { id, text }) => {
+                let text = self.by_phone(&text);
+                out.events.push(WaEvent::Edited {
+                    chat,
+                    id,
+                    by: sender,
+                    text,
+                });
+                return out;
+            }
+            Some(Change::Delete { id }) => {
+                out.events.push(WaEvent::Deleted {
+                    chat,
+                    id,
+                    by: sender,
+                });
+                return out;
+            }
+            None => {}
         }
         if !map::is_content(msg) {
             return out;
@@ -166,7 +217,7 @@ impl Converter {
             return out;
         }
         let empty = wa::Message::default();
-        let (chat, sender) = (self.jid(&info.source.chat), self.jid(&info.source.sender));
+        let (chat, sender) = (self.chat_of(&info.source), self.jid(&info.source.sender));
         out.sources
             .push(source(&chat, &info.id, &info.source, &empty));
         let ack = if info.source.is_from_me {
@@ -271,37 +322,58 @@ impl Converter {
         }
     }
 
-    /// Remembers whether a ringing call is video, which the missed-call event doesn't say.
-    pub fn ringing(&mut self, call: &IncomingCall) {
-        if let CallAction::Offer {
-            call_id,
-            is_video: true,
-            ..
-        } = &call.action
-        {
-            self.ringing_video.insert(call_id.clone());
+    /// Follows a call from ringing to its end. Returns a message if nobody answered, here or on the phone.
+    pub fn call(&mut self, call: &IncomingCall) -> Option<WaEvent> {
+        match &call.action {
+            CallAction::Offer {
+                call_id,
+                call_creator,
+                caller_pn,
+                is_video,
+                group_jid,
+                ..
+            } => {
+                if let Some(phone) = caller_pn {
+                    self.learn_pair(call_creator, phone);
+                }
+                let from = self.jid(call_creator);
+                if Some(&from) != self.me.as_ref() {
+                    let chat = group_jid.as_ref().map(|group| self.jid(group));
+                    let ringing = Ringing {
+                        chat: chat.unwrap_or_else(|| from.clone()),
+                        from,
+                        video: *is_video,
+                        ts: call.timestamp.map_or_else(unix_now, |t| t.as_secs()),
+                    };
+                    self.ringing.insert(call_id.clone(), ringing);
+                }
+                None
+            }
+            CallAction::Terminate {
+                call_id, reason, ..
+            } => {
+                let call = self.ringing.remove(call_id)?;
+                // Answered or refused on another device.
+                if reason.as_deref().is_some_and(|r| r.ends_with("_elsewhere")) {
+                    return None;
+                }
+                Some(missed(call_id, call))
+            }
+            _ => None,
         }
     }
 
+    /// A call that came while this PC was offline.
     pub fn missed_call(&mut self, call: &MissedCall) -> WaEvent {
         let from = self.jid(&call.from);
-        let video = self.ringing_video.remove(&call.call_id);
-        WaEvent::Message(Message {
-            id: call.call_id.clone(),
+        let video = (self.ringing.remove(&call.call_id)).is_some_and(|r| r.video);
+        let call_ended = Ringing {
             chat: from.clone(),
-            sender: from,
-            from_me: false,
+            from,
+            video,
             ts: call.timestamp.as_secs(),
-            kind: MessageKind::Call {
-                video,
-                missed: true,
-            },
-            text: None,
-            quoted_id: None,
-            media: None,
-            status: Ack::Delivered,
-            reactions: Vec::new(),
-        })
+        };
+        missed(&call.call_id, call_ended)
     }
 
     pub fn history(&mut self, sync: &wa::HistorySync) -> Converted {
@@ -471,6 +543,26 @@ impl Converter {
     }
 }
 
+fn missed(id: &str, call: Ringing) -> WaEvent {
+    WaEvent::Message(Message {
+        id: id.into(),
+        chat: call.chat,
+        sender: call.from,
+        from_me: false,
+        ts: call.ts,
+        kind: MessageKind::Call {
+            video: call.video,
+            missed: true,
+        },
+        text: None,
+        quoted_id: None,
+        media: None,
+        status: Ack::Delivered,
+        reactions: Vec::new(),
+        edited: false,
+    })
+}
+
 pub fn favorite_sticker(update: &FavoriteStickerUpdate) -> StickerSource {
     let a = &update.action;
     let mut m = wa::Message::default();
@@ -594,6 +686,7 @@ fn build(
         media: map::media(msg),
         status,
         reactions: Vec::new(),
+        edited: false,
     }
 }
 
@@ -966,5 +1059,131 @@ mod tests {
                 .collect();
             assert_eq!(ids, ["a", "b", "c"]);
         }
+    }
+
+    fn call(action: CallAction) -> IncomingCall {
+        IncomingCall::builder()
+            .from(lib("100200300@lid"))
+            .stanza_id("S".into())
+            .timestamp(Timestamp::from_secs(5).unwrap())
+            .offline(false)
+            .action(action)
+            .build()
+    }
+
+    fn offer(id: &str, by: &str, group: Option<&str>) -> IncomingCall {
+        call(CallAction::Offer {
+            call_id: id.into(),
+            call_creator: lib(by),
+            caller_pn: None,
+            caller_country_code: None,
+            device_class: None,
+            joinable: false,
+            is_video: true,
+            audio: vec![],
+            group_jid: group.map(lib),
+        })
+    }
+
+    fn end(id: &str, reason: Option<&str>) -> IncomingCall {
+        call(CallAction::Terminate {
+            call_id: id.into(),
+            call_creator: lib("100200300@lid"),
+            reason: reason.map(Into::into),
+            duration: None,
+            audio_duration: None,
+        })
+    }
+
+    #[test]
+    fn a_call_nobody_answered_becomes_a_message() {
+        let mut c = Converter::default();
+        c.learn("100200300", "393331112222");
+        c.set_me(Some(&lib("399@s.whatsapp.net")), None);
+        for (reason, missed) in [
+            (None, true),
+            (Some("timeout"), true),
+            (Some("accepted_elsewhere"), false),
+            (Some("rejected_elsewhere"), false),
+        ] {
+            assert_eq!(c.call(&offer("C", "100200300@lid", None)), None);
+            let event = c.call(&end("C", reason));
+            assert_eq!(event.is_some(), missed, "{reason:?}");
+            if let Some(WaEvent::Message(m)) = event {
+                let kind = MessageKind::Call {
+                    video: true,
+                    missed: true,
+                };
+                assert_eq!((m.chat, m.kind, m.ts), (app(PHONE), kind, 5));
+            }
+            assert_eq!(c.call(&end("C", None)), None, "only once");
+        }
+        c.call(&offer("G", "100200300@lid", Some("7@g.us")));
+        let Some(WaEvent::Message(m)) = c.call(&end("G", None)) else {
+            panic!()
+        };
+        assert_eq!((m.chat, m.sender), (app("7@g.us"), app(PHONE)));
+        c.call(&offer("MINE", "399@s.whatsapp.net", None));
+        assert_eq!(c.call(&end("MINE", None)), None);
+    }
+
+    #[test]
+    fn edits_and_deletions_act_on_the_earlier_message() {
+        use wa::message::protocol_message::Type;
+        let change = |kind, text: Option<&str>| {
+            let mut m = wa::Message::default();
+            let p = m.protocol_message.get_or_insert_default();
+            p.r#type = Some(kind);
+            p.key.get_or_insert_default().id = Some("OLD".into());
+            if let Some(text) = text {
+                p.edited_message.get_or_insert_default().conversation = Some(text.into());
+            }
+            let out = Converter::default().message(&m, &info(PHONE, PHONE, None));
+            assert!(out.sources.is_empty());
+            out.events
+        };
+        assert_eq!(
+            change(Type::MESSAGE_EDIT, Some("at 6")),
+            [WaEvent::Edited {
+                chat: app(PHONE),
+                id: "OLD".into(),
+                by: app(PHONE),
+                text: "at 6".into()
+            }]
+        );
+        assert_eq!(
+            change(Type::REVOKE, None),
+            [WaEvent::Deleted {
+                chat: app(PHONE),
+                id: "OLD".into(),
+                by: app(PHONE),
+            }]
+        );
+        assert!(change(Type::EPHEMERAL_SETTING, None).is_empty());
+    }
+
+    #[test]
+    fn a_message_to_a_broadcast_list_is_in_the_chat_of_its_sender() {
+        let mut info = info("123@broadcast", PHONE, None);
+        info.source.broadcast_list_owner = Some(lib(PHONE));
+        let mut m = wa::Message::default();
+        m.conversation = Some("Buon Natale".into());
+        let out = Converter::default().message(&m, &info);
+        let Some(WaEvent::Message(message)) = out.events.last() else {
+            panic!()
+        };
+        assert_eq!(message.chat, app(PHONE));
+        assert_eq!(out.sources[0].chat, app(PHONE));
+        assert_eq!(out.sources[0].raw_chat, "123@broadcast");
+    }
+
+    #[test]
+    fn the_user_is_found_among_members_by_either_address() {
+        let mut c = Converter::default();
+        c.set_me(Some(&lib("399@s.whatsapp.net")), Some(&lib("555@lid")));
+        let member = |jid: &str| vec![GroupParticipantInfo::builder().jid(lib(jid)).build()];
+        assert!(c.includes_me(&member("555@lid")));
+        assert!(c.includes_me(&member("399@s.whatsapp.net")));
+        assert!(!c.includes_me(&member("556@lid")));
     }
 }

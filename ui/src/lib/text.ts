@@ -16,8 +16,12 @@ const CODE = /```([\s\S]+?)```|`([^`\n]+)`/g
 const MARKED = /(?<![\p{L}\p{N}*_~])([*_~])(?!\s)([^\n]*?[^\s])\1(?![\p{L}\p{N}])/gu
 const STYLES: Record<string, Style> = { '*': { bold: true }, _: { italic: true }, '~': { strike: true } }
 
+/** Longer texts are shown without formatting: looking for it would take too long. */
+const FORMATTED = 10_000
+
 /** Splits a message into formatted pieces and links. */
 export function parse(text: string): Piece[] {
+  if (text.length > FORMATTED) return links(text, {})
   return split(text, CODE, {}, (m) => [{ text: m[1] ?? m[2], code: true }], links)
 }
 
@@ -32,7 +36,7 @@ function links(text: string, style: Style): Piece[] {
       const rest = m[0].slice(link.length)
       return [{ text: link, ...style, href }, ...(rest ? [{ text: rest, ...style }] : [])]
     },
-    marked,
+    (plain, style) => (text.length > FORMATTED ? [{ text: plain, ...style }] : marked(plain, style)),
   )
 }
 
@@ -78,11 +82,12 @@ function joined(pieces: Piece[]): Piece[] {
 
 /** A link without the punctuation that follows it in a sentence. */
 function trimmed(link: string): string {
-  for (;;) {
-    const last = link.at(-1)!
-    const unopened = last === ')' && link.split(')').length > link.split('(').length
-    if (!unopened && !/[.,;:!?'*~]/.test(last)) return link
-    link = link.slice(0, -1)
+  let unopened = link.split(')').length - link.split('(').length
+  let end = link.length
+  for (; ; end--) {
+    const last = link[end - 1]
+    if (last === ')' && unopened > 0) unopened--
+    else if (!/[.,;:!?'*~]/.test(last)) return link.slice(0, end)
   }
 }
 

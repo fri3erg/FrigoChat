@@ -29,6 +29,7 @@ pub fn display_text(kind: &MessageKind, text: Option<&str>) -> String {
             (false, false) => "📞 Voice call".into(),
             (true, false) => "📞 Video call".into(),
         },
+        MessageKind::Deleted => "🚫 Deleted message".into(),
         MessageKind::Unsupported { .. } => "Unsupported message — open on phone".into(),
     }
 }

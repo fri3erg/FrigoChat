@@ -77,6 +77,13 @@ async fn main() -> Result<()> {
             WaEvent::Archived { archived, .. } => format!("Archived {archived}"),
             WaEvent::Groups(groups) => format!("Groups {}", groups.len()),
             WaEvent::LeftGroup(_) => "LeftGroup".into(),
+            WaEvent::JoinedGroup(_) => "JoinedGroup".into(),
+            WaEvent::Edited { .. } => "Edited".into(),
+            WaEvent::Deleted { .. } => "Deleted".into(),
+            WaEvent::Checkpoint(checkpoint) => {
+                checkpoint.reached();
+                "Checkpoint".into()
+            }
             WaEvent::PictureChanged(_) => "PictureChanged".into(),
         };
         *counts.entry(label).or_default() += 1;

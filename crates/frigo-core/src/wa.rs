@@ -1,10 +1,12 @@
 //! The boundary between the app and whichever library talks to WhatsApp.
 
 use std::path::Path;
+use std::sync::{Arc, Mutex};
 
 use anyhow::Result;
 use async_trait::async_trait;
 use tokio::sync::mpsc::Sender;
+use tokio::sync::oneshot;
 
 use crate::model::{Ack, Chat, Jid, Message};
 
@@ -45,6 +47,7 @@ pub enum WaEvent {
     /// Every group the user is in.
     Groups(Vec<Jid>),
     LeftGroup(Jid),
+    JoinedGroup(Jid),
     /// A person or group has a new profile picture, or none any more.
     PictureChanged(Jid),
     /// New, or missed while offline.
@@ -63,11 +66,50 @@ pub enum WaEvent {
         from: Jid,
         emoji: String,
     },
+    /// `by` changed the text of a message. Counts only if they wrote it.
+    Edited {
+        chat: Jid,
+        id: String,
+        by: Jid,
+        text: String,
+    },
+    /// `by` took a message back. Counts only if they wrote it.
+    Deleted {
+        chat: Jid,
+        id: String,
+        by: Jid,
+    },
+    Checkpoint(Checkpoint),
     /// The chat was read on the phone.
     ReadElsewhere {
         chat: Jid,
         up_to_ts: i64,
     },
+}
+
+/// Tells whoever sent the events when all those before this one are stored.
+#[derive(Debug, Clone)]
+pub struct Checkpoint(Arc<Mutex<Option<oneshot::Sender<()>>>>);
+
+impl Checkpoint {
+    pub fn new() -> (Self, oneshot::Receiver<()>) {
+        let (reached, wait) = oneshot::channel();
+        (Self(Arc::new(Mutex::new(Some(reached)))), wait)
+    }
+
+    pub fn reached(&self) {
+        let sender = self.0.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some(sender) = sender {
+            // Nobody waits any more if the connection has ended.
+            let _ = sender.send(());
+        }
+    }
+}
+
+impl PartialEq for Checkpoint {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
 }
 
 /// The profile picture of a person or group.

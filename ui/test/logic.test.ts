@@ -115,3 +115,14 @@ test('the part of a message around what was searched for', () => {
   assert.equal(show(`${'x'.repeat(60)} qui`, 'qui'), '…[qui]')
   assert.equal(show('niente', 'altro'), 'niente')
 })
+
+test('a hostile message does not freeze the window', () => {
+  const start = performance.now()
+  for (const text of [`http://a${')'.repeat(60_000)}`, '*a '.repeat(21_000), '`a'.repeat(30_000), '```a'.repeat(15_000)]) {
+    assert.equal(parse(text).map((p) => p.text).join('').length > 10_000, true)
+  }
+  for (const text of ['*a '.repeat(3300), '`a'.repeat(4900), '```a`'.repeat(1900)]) parse(text)
+  const ms = performance.now() - start
+  assert.ok(ms < 1000, `${ms} ms`)
+  assert.equal(parse('https://a.it/w_(b)).')[0].href, 'https://a.it/w_(b)')
+})

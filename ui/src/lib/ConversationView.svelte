@@ -6,7 +6,7 @@
   import Avatar from './Avatar.svelte'
   import type { Conversation } from './conversation.svelte'
   import MessageBubble from './MessageBubble.svelte'
-  import type { ShowEmojis } from './session.svelte'
+  import { session, type ShowEmojis } from './session.svelte'
   import { dayLabel } from './time'
 
   interface Props {
@@ -42,6 +42,13 @@
       return { message, day, first: !!day || before.sender !== message.sender }
     }),
   )
+
+  /** The number, because anybody can give themselves any name. */
+  const about = $derived.by(() => {
+    if (chat.jid === session.me) return 'Only you can see this chat'
+    const [number, kind] = chat.jid.split('@')
+    return kind === 's.whatsapp.net' && chat.name !== `+${number}` ? `+${number}` : null
+  })
 
   let scroller = $state<HTMLDivElement>()
   let list = $state<Virtualizer<Row>>()
@@ -103,7 +110,10 @@
 <section aria-label="Messages">
   <header>
     <Avatar jid={chat.jid} name={chat.name} group={chat.is_group} />
-    <h1 class="clip">{chat.name}</h1>
+    <h1 class="clip">
+      {chat.name}
+      {#if about}<small>{about}</small>{/if}
+    </h1>
     <button class="icon" title="Search in this chat (Ctrl+F)" aria-label="Search in this chat" onclick={() => onsearch(!searching)}>
       <svg viewBox="0 0 24 24" width="20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round">
         <circle cx="10.5" cy="10.5" r="6" /><path d="m15 15 5 5" />
@@ -173,6 +183,12 @@
     flex: 1;
     margin: 0;
     font: 600 20px/1.3 var(--name-font);
+  }
+  h1 small {
+    display: block;
+    font: 13px/1.2 var(--name-font);
+    color: var(--quiet);
+    user-select: text;
   }
   .scroller {
     display: flex;

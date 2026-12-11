@@ -74,6 +74,7 @@
       {#if message.status === 'failed'}
         <button onclick={() => attempt('Could not send', () => resend(message.chat, message.id))}>Not sent. Try again</button>
       {/if}
+      {#if message.edited}<span>edited</span>{/if}
       <time>{clock(message.ts)}</time>
       {#if message.from_me}<Ticks status={message.status} />{/if}
     </span>

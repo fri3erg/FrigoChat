@@ -29,7 +29,7 @@ export interface Sticker {
 }
 
 export type MessageKind =
-  | { type: 'text' | 'image' | 'video' | 'sticker' | 'audio' }
+  | { type: 'text' | 'image' | 'video' | 'sticker' | 'audio' | 'deleted' }
   | { type: 'document'; file_name: string }
   | { type: 'voice_note'; secs: number }
   | { type: 'call'; video: boolean; missed: boolean }
@@ -54,6 +54,8 @@ export interface Message {
   media: Media | null
   status: 'failed' | 'pending' | 'sent' | 'delivered' | 'read'
   reactions: [Jid, string][]
+  /** The sender changed the text later. */
+  edited: boolean
 }
 
 export interface MessageView extends Message {

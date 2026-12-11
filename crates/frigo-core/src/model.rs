@@ -41,11 +41,22 @@ pub enum MessageKind {
     Image,
     Video,
     Sticker,
-    Document { file_name: String },
-    VoiceNote { secs: u32 },
+    Document {
+        file_name: String,
+    },
+    VoiceNote {
+        secs: u32,
+    },
     Audio,
-    Call { video: bool, missed: bool },
-    Unsupported { type_name: String },
+    Call {
+        video: bool,
+        missed: bool,
+    },
+    /// The sender took it back.
+    Deleted,
+    Unsupported {
+        type_name: String,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -91,6 +102,9 @@ pub struct Message {
     pub media: Option<MediaRef>,
     pub status: Ack,
     pub reactions: Vec<(Jid, String)>,
+    /// The sender changed the text later.
+    #[serde(default)]
+    pub edited: bool,
 }
 
 /// `type_name` of a message that could not be decrypted. The readable one may follow under the same id.

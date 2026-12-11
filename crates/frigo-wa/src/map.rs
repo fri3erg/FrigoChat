@@ -157,6 +157,27 @@ pub fn quoted_id(msg: &wa::Message) -> Option<String> {
     context.as_option()?.stanza_id.clone()
 }
 
+/// What a message does to an earlier one.
+#[derive(Debug, PartialEq)]
+pub enum Change {
+    Edit { id: String, text: String },
+    Delete { id: String },
+}
+
+pub fn change(msg: &wa::Message) -> Option<Change> {
+    use wa::message::protocol_message::Type;
+    let protocol = msg.get_base_message().protocol_message.as_option()?;
+    let id = protocol.key.as_option()?.id.clone()?;
+    match protocol.r#type? {
+        Type::REVOKE => Some(Change::Delete { id }),
+        Type::MESSAGE_EDIT => {
+            let text = text(protocol.edited_message.as_option()?)?;
+            Some(Change::Edit { id, text })
+        }
+        _ => None,
+    }
+}
+
 /// False for messages that only carry protocol traffic or act on another message.
 pub fn is_content(msg: &wa::Message) -> bool {
     let m = msg.get_base_message();

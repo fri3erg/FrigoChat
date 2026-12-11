@@ -11,27 +11,29 @@
   let box = $state<HTMLDialogElement>()
   let task = $state<Task>('archive')
   let now = $state(0)
-  /** Chats the user wants to keep as they are. */
-  const kept = new SvelteSet<Jid>()
+  /** What the user changed. Chats to archive are ticked at first, and groups to leave are not: that can't be undone. */
+  const changed = new SvelteSet<string>()
+  const key = (jid: Jid) => `${task} ${jid}`
+  const ticked = (jid: Jid) => changed.has(key(jid)) !== (task === 'archive')
 
   const found = $derived({ archive: oldChats(chats, now), leave: silentGroups(chats, now) })
   const listed = $derived([...found[task]].sort((a, b) => a.last_ts - b.last_ts))
-  const chosen = $derived(listed.filter((c) => !kept.has(c.jid)))
+  const chosen = $derived(listed.filter((c) => ticked(c.jid)))
 
   export function show() {
     now = unixNow()
-    kept.clear()
+    changed.clear()
     box?.showModal()
   }
 
   const count = (n: number, thing: string) => `${n} ${thing}${n === 1 ? '' : 's'}`
 
   function toggle(jid: Jid) {
-    if (!kept.delete(jid)) kept.add(jid)
+    if (!changed.delete(key(jid))) changed.add(key(jid))
   }
   function toggleAll() {
-    if (chosen.length === listed.length) for (const c of listed) kept.add(c.jid)
-    else for (const c of listed) kept.delete(c.jid)
+    const all = chosen.length === listed.length
+    for (const c of listed) if (ticked(c.jid) === all) toggle(c.jid)
   }
 </script>
 
@@ -58,7 +60,7 @@
         Nothing was written in these for over a year. Archiving hides them here and on your phone; you can undo it at any time.
       {:else}
         Nothing was written in these groups for over two years. Leaving can’t be undone, and other members can see that you left.
-        Untick the ones to stay in.
+        Tick the ones to leave.
       {/if}
     </p>
     {#if listed.length}
@@ -70,7 +72,7 @@
         {#each listed as chat (chat.jid)}
           <li>
             <label>
-              <input type="checkbox" checked={!kept.has(chat.jid)} onchange={() => toggle(chat.jid)} />
+              <input type="checkbox" checked={ticked(chat.jid)} onchange={() => toggle(chat.jid)} />
               <span class="clip">{chat.name}</span>
               <time>{longDate(chat.last_ts)}</time>
             </label>

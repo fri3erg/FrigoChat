@@ -12,7 +12,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use anyhow::{Result, ensure};
-use rusqlite::{Connection, TransactionBehavior};
+use rusqlite::{Connection, ErrorCode, TransactionBehavior};
 
 /// Each entry upgrades the schema by one version. Append only; never edit a shipped entry.
 const MIGRATIONS: &[&str] = &[
@@ -21,6 +21,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("v3_chats.sql"),
     include_str!("v4_stickers.sql"),
     include_str!("v5_search.sql"),
+    include_str!("v6_edits.sql"),
 ];
 
 /// Opens the database, creating or upgrading the schema as needed.
@@ -34,6 +35,21 @@ pub fn open(path: &Path) -> Result<Connection> {
     conn.set_transaction_behavior(TransactionBehavior::Immediate);
     migrate(&mut conn)?;
     Ok(conn)
+}
+
+/// Whether storing the same thing again later can work.
+pub fn is_temporary(e: &anyhow::Error) -> bool {
+    matches!(
+        e.downcast_ref::<rusqlite::Error>()
+            .and_then(rusqlite::Error::sqlite_error_code),
+        Some(
+            ErrorCode::DatabaseBusy
+                | ErrorCode::DatabaseLocked
+                | ErrorCode::DiskFull
+                | ErrorCode::SystemIoFailure
+                | ErrorCode::OutOfMemory
+        )
+    )
 }
 
 fn migrate(conn: &mut Connection) -> Result<()> {
