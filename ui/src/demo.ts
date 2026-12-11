@@ -129,6 +129,7 @@ mockIPC(
       case 'set_archived': return change(args.chat, { archived: args.archived, pinned: false })
       case 'set_muted': return change(args.chat, { muted: args.until !== 0 })
       case 'get_gallery': return (store[args.chat] ?? []).filter((m) => (args.gallery === 'files' ? ['document'] : ['image', 'video']).includes(m.kind.type)).reverse()
+      case 'answer_desk': return void ((window as any).answers ??= []).push([args.id, args.yes])
       case 'leave_group': return change(args.group, { left: true })
       case 'list_stickers': return { fetching: false, stickers: Object.entries(stickers).map(([hash, last_used]) => ({ hash, favorite: hash.startsWith('f'), last_used, local_path: hash === 'f7' ? null : hash })) }
       case 'fetch_stickers': return
@@ -158,5 +159,8 @@ mockIPC(
   { shouldMockEvents: true },
 )
 ;(window as any).__TAURI_INTERNALS__.convertFileSrc = (path: string) => path
+
+// For the checks: what the app's side would send.
+;(window as any).happen = emit
 
 await import('./main')

@@ -14,6 +14,8 @@
     /** The chats to list. */
     chats: Chat[]
     all: Chat[]
+    /** Chats where something waits to be sent. */
+    drafted: Set<Jid>
     /** Whether the archived chats are listed. */
     archive: boolean
     open: Jid | null
@@ -23,7 +25,7 @@
     onopen: (chat: Jid) => void
     onmessage: (message: MessageView) => void
   }
-  let { chats, all, archive = $bindable(), open, filter = $bindable(), offline, onopen, onmessage }: Props = $props()
+  let { chats, all, drafted, archive = $bindable(), open, filter = $bindable(), offline, onopen, onmessage }: Props = $props()
 
   let field: HTMLInputElement
   /** The chats come first, so a chat has the same place here as in `chats`. */
@@ -208,7 +210,7 @@
     <Avatar jid={chat.jid} name={chat.name} group={chat.is_group} />
     <span class="name clip">{chat.name}</span>
     <time class:unread={chat.unread}>{listTime(chat.last_ts)}</time>
-    <span class="preview clip">{chat.last_preview}</span>
+    <span class="preview clip">{#if drafted.has(chat.jid)}<strong>Draft</strong>{/if} {chat.last_preview}</span>
     <span class="marks">
       {#if chat.muted}
         <svg viewBox="0 0 24 24" width="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" role="img" aria-label="Muted">
@@ -344,6 +346,10 @@
     grid-area: preview;
     font-size: 13.5px;
     color: var(--quiet);
+  }
+  .preview strong {
+    font-weight: 600;
+    color: var(--green-ink);
   }
   .marks {
     grid-area: marks;

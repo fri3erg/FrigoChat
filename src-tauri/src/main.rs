@@ -1,6 +1,7 @@
 // No console window in the installed app.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod agent;
 mod commands;
 mod desktop;
 
@@ -8,6 +9,7 @@ use std::fs::File;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
+use crate::desktop::Outside;
 use anyhow::{Context, Result};
 use frigo_runtime::Runtime;
 use frigo_wa::WhatsAppRust;
@@ -17,6 +19,9 @@ use tauri::{Emitter, Manager, WindowEvent};
 const UI_EVENT: &str = "ui-event";
 
 fn main() {
+    if std::env::args().nth(1).as_deref() == Some(agent::MCP) {
+        agent::forward();
+    }
     let quit = std::env::args().any(|a| a == desktop::QUIT);
     tauri::Builder::default()
         // First, so that a second copy ends before it does anything.
@@ -75,6 +80,7 @@ fn main() {
             commands::set_pinned,
             commands::set_archived,
             commands::leave_group,
+            commands::answer_desk,
             commands::list_stickers,
             commands::fetch_stickers,
             commands::search_messages,
@@ -98,6 +104,7 @@ fn start(app: &mut tauri::App) -> Result<()> {
     let _ = std::fs::remove_dir_all(commands::pasted_dir());
     let db = dir.join("frigochat.db");
     let outside = desktop::start(app.handle(), &dir)?;
+    let for_agent = outside.clone();
     let handle = app.handle().clone();
     let runtime = Runtime::new(
         Arc::new(WhatsAppRust::new(db.clone())),
@@ -105,7 +112,7 @@ fn start(app: &mut tauri::App) -> Result<()> {
         dir.join("media"),
         move |event| {
             // Fails only while the app ends.
-            let _ = outside.send(event.clone());
+            let _ = outside.send(Outside::Happened(event.clone()));
             if let Err(e) = handle.emit(UI_EVENT, event) {
                 tracing::error!("could not reach the window: {e}");
             }
@@ -113,6 +120,7 @@ fn start(app: &mut tauri::App) -> Result<()> {
     )
     .context("could not open the database")?;
     app.manage(runtime.clone());
+    agent::start(app.handle(), runtime.clone(), for_agent);
     tauri::async_runtime::spawn(runtime.run());
     // Only now: the window's first commands need the runtime.
     let window = &app.config().app.windows[0];

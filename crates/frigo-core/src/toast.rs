@@ -1,6 +1,6 @@
 //! Windows notifications.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -14,6 +14,7 @@ use crate::model::Jid;
 
 /// Windows refuses notifications over 5 KB, and shows about four lines.
 const MAX_CHARS: usize = 300;
+const DRAFTS_KEPT: usize = 20;
 
 /// Tells Windows the name and icon to show for `app_id`. Without this it shows no notifications.
 pub fn register(app_id: &str, name: &str, icon: &Path) -> Result<()> {
@@ -28,6 +29,8 @@ pub struct Toasts {
     notifier: ToastNotifier,
     /// Kept for as long as they are listed in Windows, or clicking them would do nothing.
     shown: HashMap<Jid, Vec<ToastNotification>>,
+    /// The same for drafts, which have nothing to do with unread messages.
+    drafts: VecDeque<ToastNotification>,
     clicked: Arc<dyn Fn(Jid) + Send + Sync>,
 }
 
@@ -37,6 +40,7 @@ impl Toasts {
         Ok(Self {
             notifier: ToastNotificationManager::CreateToastNotifierWithId(&app_id.into())?,
             shown: HashMap::new(),
+            drafts: VecDeque::new(),
             clicked: Arc::new(clicked),
         })
     }
@@ -48,6 +52,29 @@ impl Toasts {
         body: &str,
         picture: Option<&Path>,
     ) -> Result<()> {
+        let toast = self.pop_up(&chat, title, body, picture)?;
+        self.shown.entry(chat).or_default().push(toast);
+        Ok(())
+    }
+
+    /// Says that the assistant left a draft in a chat.
+    pub fn show_draft(&mut self, chat: Jid, name: &str) -> Result<()> {
+        let title = format!("Draft for {name}");
+        let toast = self.pop_up(&chat, &title, "Click to check it and send it.", None)?;
+        self.drafts.push_back(toast);
+        if self.drafts.len() > DRAFTS_KEPT {
+            self.drafts.pop_front();
+        }
+        Ok(())
+    }
+
+    fn pop_up(
+        &self,
+        chat: &Jid,
+        title: &str,
+        body: &str,
+        picture: Option<&Path>,
+    ) -> Result<ToastNotification> {
         let content = XmlDocument::new()?;
         content.LoadXml(&HSTRING::from(toast_xml(title, body, picture)))?;
         let toast = ToastNotification::CreateToastNotification(&content)?;
@@ -57,8 +84,7 @@ impl Toasts {
             Ok(())
         }))?;
         self.notifier.Show(&toast)?;
-        self.shown.entry(chat).or_default().push(toast);
-        Ok(())
+        Ok(toast)
     }
 
     /// Takes away the notifications of chats that have been read.

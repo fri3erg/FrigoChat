@@ -23,8 +23,18 @@ pub const QUIT: &str = "--quit";
 const OPEN_CHAT_EVENT: &str = "open-chat";
 const TRAY: &str = "main";
 
+/// What this part of the app has to know.
+pub enum Outside {
+    Happened(UiEvent),
+    /// The assistant put a draft in this chat.
+    DraftReady {
+        chat: Jid,
+        name: String,
+    },
+}
+
 /// Returns where to send what happens. `dir` is the app's folder.
-pub fn start(app: &AppHandle, dir: &Path) -> Result<Sender<UiEvent>> {
+pub fn start(app: &AppHandle, dir: &Path) -> Result<Sender<Outside>> {
     let open = MenuItem::with_id(app, "open", "Open FrigoChat", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
     TrayIconBuilder::with_id(TRAY)
@@ -71,7 +81,7 @@ pub fn show_window(app: &AppHandle, chat: Option<Jid>) {
     }
 }
 
-fn follow(app: &AppHandle, dir: &Path, events: &Receiver<UiEvent>) {
+fn follow(app: &AppHandle, dir: &Path, events: &Receiver<Outside>) {
     let mut toasts = toasts(app, dir)
         .inspect_err(|e| tracing::error!("there will be no notifications: {e:#}"))
         .ok();
@@ -80,7 +90,13 @@ fn follow(app: &AppHandle, dir: &Path, events: &Receiver<UiEvent>) {
         let mut chats_changed = false;
         for event in std::iter::once(first).chain(events.try_iter()) {
             match event {
-                UiEvent::Notify { chat, title, body } => {
+                Outside::DraftReady { chat, name } => {
+                    let shown = toasts.as_mut().map(|t| t.show_draft(chat, &name));
+                    if let Some(Err(e)) = shown {
+                        tracing::error!("could not show a notification: {e:#}");
+                    }
+                }
+                Outside::Happened(UiEvent::Notify { chat, title, body }) => {
                     let picture = runtime(app).and_then(|r| r.stored_picture(&chat).ok().flatten());
                     let shown = toasts
                         .as_mut()
@@ -89,8 +105,8 @@ fn follow(app: &AppHandle, dir: &Path, events: &Receiver<UiEvent>) {
                         tracing::error!("could not show a notification: {e:#}");
                     }
                 }
-                UiEvent::ChatsChanged(_) => chats_changed = true,
-                _ => {}
+                Outside::Happened(UiEvent::ChatsChanged(_)) => chats_changed = true,
+                Outside::Happened(_) => {}
             }
         }
         if chats_changed && let Err(e) = update_unread(app, &mut toasts, &mut dotted) {

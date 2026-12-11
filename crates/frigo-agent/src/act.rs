@@ -1,5 +1,6 @@
 //! Sending, drafting and changing chats, and the limits for that.
 
+use std::os::windows::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf, Prefix};
 use std::time::Duration;
 
@@ -13,6 +14,7 @@ use frigo_core::unix_now;
 use serde::{Deserialize, Serialize};
 use tokio::time::Instant;
 
+use crate::read::HIDDEN_OR_SYSTEM;
 use crate::{Agent, Draft, show};
 
 const SENDS_A_DAY: u32 = 30;
@@ -31,6 +33,8 @@ pub struct Settings {
     pub ask: bool,
 }
 
+pub(crate) const TURNED_OFF: &str =
+    "The assistant is turned off. The user can turn it on in FrigoChat: ⋮ menu, Assistant.";
 const ENABLED: &str = "agent.enabled";
 const ASK: &str = "agent.ask";
 
@@ -90,6 +94,13 @@ impl Agent {
     ) -> Result<String> {
         let chat = self.chat_of(chat)?;
         let draft = self.prepare(&chat, text, files, reply_to).await?;
+        for file in &draft.files {
+            ensure!(
+                !self.is_private(file),
+                "\"{}\" is hidden or belongs to a program, so it isn't sent unseen. Draft it instead",
+                file.display()
+            );
+        }
         let others = self.runtime.own_address().as_ref() != Some(&chat.jid);
         if others {
             self.check_limit()?;
@@ -107,6 +118,8 @@ impl Agent {
                 tokio::time::sleep_until(last + PAUSE).await;
             }
         }
+        // The user may have changed their mind meanwhile.
+        ensure!(self.settings()?.enabled, TURNED_OFF);
         // Noted first: it counts even if this ends early, and nothing goes out that can't be noted.
         let number = self.note("send", Some(&jid), detail, NOT_CONFIRMED)?;
         if others {
@@ -331,6 +344,31 @@ impl Agent {
             self.most_bytes / 1_000_000
         );
         Ok(path)
+    }
+
+    /// Files that may hold passwords or keys: hidden ones, and those that programs keep for themselves.
+    fn is_private(&self, file: &Path) -> bool {
+        // Follows links, which could point anywhere.
+        let Ok(file) = file.canonicalize() else {
+            return true;
+        };
+        let inside = |folder: Option<PathBuf>| {
+            let folder = folder.and_then(|f| f.canonicalize().ok());
+            folder.is_some_and(|f| file.starts_with(f))
+        };
+        if inside(Some(self.runtime.media_dir().into())) {
+            return false;
+        }
+        let variable = |name| std::env::var_os(name).map(PathBuf::from);
+        let of_a_program = inside(variable("APPDATA")) || inside(variable("LOCALAPPDATA"));
+        let temporary = inside(Some(std::env::temp_dir()));
+        let dotted = file
+            .iter()
+            .any(|part| part.to_string_lossy().starts_with('.'));
+        let hidden = std::fs::metadata(&file).map_or(true, |about| {
+            about.file_attributes() & HIDDEN_OR_SYSTEM != 0
+        });
+        (of_a_program && !temporary) || dotted || hidden
     }
 
     fn check_limit(&self) -> Result<()> {

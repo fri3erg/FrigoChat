@@ -14,6 +14,8 @@ use serde::Serialize;
 use tauri::State;
 use tauri::ipc::{InvokeBody, Request};
 
+use crate::agent::Window;
+
 type App<'a> = State<'a, Arc<Runtime>>;
 /// Errors are shown to the user, so they carry their causes.
 type Answer<T> = Result<T, String>;
@@ -244,4 +246,10 @@ pub async fn get_emoji_recents(app: App<'_>) -> Answer<Vec<String>> {
 #[tauri::command]
 pub async fn emoji_used(app: App<'_>, emoji: String) -> Answer<()> {
     answer(app.emoji_used(&emoji))
+}
+
+/// The window's answer to a draft or a question of the assistant.
+#[tauri::command]
+pub fn answer_desk(window: State<'_, Arc<Window>>, id: u64, yes: bool) {
+    window.answer(id, yes);
 }

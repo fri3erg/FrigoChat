@@ -590,6 +590,11 @@ impl Runtime {
         }
     }
 
+    /// Where the files of messages are kept.
+    pub fn media_dir(&self) -> &Path {
+        &self.media_dir
+    }
+
     /// For what has its own tables.
     pub fn with_writer<T>(&self, f: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
         f(&lock(&self.writer))

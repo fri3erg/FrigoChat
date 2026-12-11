@@ -9,6 +9,8 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 anyhow = "1"
+async-trait = "0.1"
+frigo-agent = { path = "../crates/frigo-agent" }
 frigo-core = { path = "../crates/frigo-core" }
 frigo-runtime = { path = "../crates/frigo-runtime" }
 frigo-wa = { path = "../crates/frigo-wa" }
@@ -17,6 +19,7 @@ tauri = { version = "2", features = ["protocol-asset", "tray-icon"] }
 tauri-plugin-dialog = "2"
 tauri-plugin-opener = "2"
 tauri-plugin-single-instance = "2"
+tokio = { version = "1", features = ["io-std", "rt-multi-thread", "sync", "time"] }
 tracing = "0.1"
 tracing-subscriber = "0.3"
 windows-registry = "0.6"

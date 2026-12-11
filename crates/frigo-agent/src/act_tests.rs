@@ -19,6 +19,11 @@ fn with(fake: FakeWaClient) -> TestApp {
     let messages = vec![text("1", ANNA, "a", 1), photo, text("2", ME, "b", 3)];
     let app = TestApp::with(fake, messages);
     app.name(ANNA, "Anna");
+    let on = Settings {
+        enabled: true,
+        ask: false,
+    };
+    app.agent.set_settings(on).unwrap();
     app
 }
 
@@ -298,4 +303,64 @@ async fn a_send_counts_even_if_nobody_waits_for_it() {
     let gone = tokio::time::timeout(Duration::from_secs(1), send).await;
     assert!(gone.is_err());
     assert_eq!(results(&app), ["not confirmed"]);
+}
+
+#[tokio::test]
+async fn private_files_can_only_be_drafted() {
+    let app = app();
+    let chat = app.chat(ANNA);
+    std::fs::create_dir(app.dir.path().join(".ssh")).unwrap();
+    let key = file(&app, ".ssh/key.txt");
+    let hidden = file(&app, "hidden.txt");
+    let hide = std::process::Command::new("attrib")
+        .args(["+h", &hidden])
+        .status();
+    assert!(hide.unwrap().success());
+    let programs = std::env::var("APPDATA").unwrap();
+    let programs = std::fs::read_dir(programs).unwrap().flatten();
+    let of_a_program = programs
+        .flat_map(|folder| {
+            std::fs::read_dir(folder.path())
+                .into_iter()
+                .flatten()
+                .flatten()
+        })
+        .find(|f| f.path().is_file())
+        .unwrap();
+    let of_a_program = of_a_program.path().to_string_lossy().into_owned();
+    for private in [key, hidden, of_a_program] {
+        let files = [private];
+        let error = app.agent.send(&chat, None, &files, None).await;
+        let error = error.unwrap_err().to_string();
+        assert!(error.contains("Draft it instead"), "{error}");
+        app.agent.draft(&chat, None, &files, None).await.unwrap();
+    }
+    assert!(sent(&app).is_empty());
+
+    // What came in a chat can go out again, also by its path.
+    let photo = app.agent.refs.message(&Jid(ANNA.into()), "photo");
+    let photo = app.agent.get_file(&photo).await.unwrap();
+    app.agent.send(&chat, None, &[photo], None).await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn turning_it_off_stops_what_is_waiting() {
+    let app = app();
+    let chat = app.chat(ANNA);
+    let set = |enabled| {
+        let settings = Settings {
+            enabled,
+            ask: false,
+        };
+        app.agent.set_settings(settings).unwrap();
+    };
+    set(true);
+    app.agent.send(&chat, Some("a"), &[], None).await.unwrap();
+    let off = async {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        set(false);
+    };
+    let (answer, ()) = tokio::join!(app.agent.send(&chat, Some("b"), &[], None), off);
+    assert!(answer.unwrap_err().to_string().contains("turned off"));
+    assert_eq!(sent(&app), ["a"]);
 }

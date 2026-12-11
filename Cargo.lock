@@ -1343,6 +1343,8 @@ name = "frigochat"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "async-trait",
+ "frigo-agent",
  "frigo-core",
  "frigo-runtime",
  "frigo-wa",
@@ -1352,6 +1354,7 @@ dependencies = [
  "tauri-plugin-dialog",
  "tauri-plugin-opener",
  "tauri-plugin-single-instance",
+ "tokio",
  "tracing",
  "tracing-subscriber",
  "windows-registry",

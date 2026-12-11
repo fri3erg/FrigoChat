@@ -48,7 +48,8 @@ impl TestApp {
     }
 
     pub fn with(fake: FakeWaClient, messages: Vec<Message>) -> Self {
-        let dir = tempfile::tempdir().unwrap();
+        // Not the usual name, which starts with a dot like a private folder.
+        let dir = tempfile::Builder::new().prefix("frigo").tempdir().unwrap();
         let conn = db::open(&dir.path().join("t.db")).unwrap();
         for message in messages {
             sync::apply(&conn, WaEvent::Message(message), None).unwrap();

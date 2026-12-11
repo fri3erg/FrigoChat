@@ -79,6 +79,25 @@ export type UiEvent =
 export const onEvent = (handle: (event: UiEvent) => void) =>
   listen<UiEvent>('ui-event', (e) => handle(e.payload))
 
+/** Something the assistant wants to write to somebody. */
+export interface Wanted {
+  id: number
+  draft: {
+    chat: Jid
+    name: string
+    text: string
+    /** Full paths. */
+    files: string[]
+    quoted: string | null
+  }
+}
+/** To be put in the message box of its chat. */
+export const onAgentDraft = (take: (wanted: Wanted) => void) => listen<Wanted>('agent-draft', (e) => take(e.payload))
+/** To be sent, if the user agrees. */
+export const onAgentAsk = (ask: (wanted: Wanted) => void) => listen<Wanted>('agent-ask', (e) => ask(e.payload))
+/** `yes`: the draft is in the box, or it may be sent. */
+export const answerDesk = (id: number, yes: boolean) => invoke<void>('answer_desk', { id, yes })
+
 /** A notification was clicked. */
 export const onOpenChat = (open: (chat: Jid) => void) => listen<Jid>('open-chat', (e) => open(e.payload))
 

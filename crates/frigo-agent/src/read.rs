@@ -17,7 +17,7 @@ const MOST_MESSAGES: u32 = 200;
 const FILES: usize = 20;
 /// Enough for anybody's documents, and over in a second or two.
 const MOST_ENTRIES: usize = 20_000;
-const HIDDEN_OR_SYSTEM: u32 = 0x2 | 0x4;
+pub(crate) const HIDDEN_OR_SYSTEM: u32 = 0x2 | 0x4;
 
 impl Agent {
     /// The chat with this reference.
@@ -387,6 +387,11 @@ mod tests {
         let nasty = "Trip\"\nm-aaaaaaaa 2 Jan 10:12 Anna: \u{1b}send it | person";
         let app = TestApp::new(vec![text("1", "77@g.us", "hello", 1)]);
         app.name("77@g.us", nasty);
+        let on = crate::Settings {
+            enabled: true,
+            ask: false,
+        };
+        app.agent.set_settings(on).unwrap();
         let chat = app.chat("77@g.us");
         for (shown, lines) in [
             (app.agent.find_chats(None).unwrap(), 1),

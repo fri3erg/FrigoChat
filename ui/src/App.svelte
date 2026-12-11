@@ -1,7 +1,8 @@
 <script lang="ts">
   import { getCurrentWebview } from '@tauri-apps/api/webview'
   import { onMount } from 'svelte'
-  import { closeChat, getMe, getStatus, listChats, onEvent, onOpenChat, openChat, type Chat, type Jid, type MessageView, type UiEvent } from './lib/api'
+  import { answerDesk, closeChat, getMe, getMessage, getStatus, listChats, onAgentAsk, onAgentDraft, onEvent, onOpenChat, openChat, type Chat, type Jid, type MessageView, type UiEvent, type Wanted } from './lib/api'
+  import AskToSend from './lib/AskToSend.svelte'
   import ChatList from './lib/ChatList.svelte'
   import Composer, { attached, type Draft } from './lib/Composer.svelte'
   import { Conversation } from './lib/conversation.svelte'
@@ -38,6 +39,7 @@
   let composer = $state<Composer>()
   let media = $state<Gallery>()
   let emojis = $state<EmojiPicker>()
+  let asking = $state<AskToSend>()
 
   const shown = $derived.by(() => {
     const wanted = plain(filter).trim()
@@ -52,6 +54,10 @@
   const offline = $derived(status?.type === 'connection' && status.data.state === 'disconnected' ? status.data : null)
   /** Nothing more arrives until the user does something. */
   const stopped = $derived(status?.type === 'qr' || status?.type === 'logged_out' || (!!offline && !offline.retry))
+
+  const inUse = (d: Draft | undefined) => !!d && (!!d.text.trim() || !!d.quote || d.files.length > 0)
+  /** Chats where something waits to be sent. */
+  const drafted = $derived(new Set(Object.keys(drafts).filter((jid) => jid !== open?.chat && inUse(drafts[jid]))))
 
   let going: string | null = null
   let unmark: ReturnType<typeof setTimeout>
@@ -134,6 +140,16 @@
     await view?.center(message.id)
     clearTimeout(unmark)
     unmark = setTimeout(() => (found = null), 3000)
+  }
+
+  /** Puts what the assistant wrote in the message box, unless something is there. */
+  async function takeDraft({ id, draft: { chat: jid, text, files, quoted } }: Wanted) {
+    const quote = quoted ? await getMessage(jid, quoted).catch(() => null) : null
+    if (inUse(drafts[jid])) return answerDesk(id, false)
+    drafts[jid] = { text, quote, files: files.map(attached) }
+    // Not under the user's hands: what they are typing would go there.
+    if (!document.hasFocus()) await openJid(jid)
+    await answerDesk(id, true)
   }
 
   function close() {
@@ -236,6 +252,8 @@
   onMount(() => {
     const stops = [
       onEvent(handle),
+      onAgentDraft((wanted) => attempt('Could not take the draft', () => takeDraft(wanted))),
+      onAgentAsk((wanted) => asking?.ask(wanted)),
       onOpenChat((jid) => {
         photo = null
         document.querySelector<HTMLDialogElement>('dialog[open]')?.close()
@@ -268,7 +286,7 @@
   />
 {:else}
   <div class="app">
-    <ChatList bind:this={list} bind:filter bind:archive chats={shown} all={chats} open={open?.chat ?? null} offline={offline?.reason ?? null} onopen={openJid} onmessage={openMessage} />
+    <ChatList bind:this={list} bind:filter bind:archive chats={shown} all={chats} {drafted} open={open?.chat ?? null} offline={offline?.reason ?? null} onopen={openJid} onmessage={openMessage} />
     <main>
       {#if open && chat && draft}
         {#key open}
@@ -313,6 +331,7 @@
 {/if}
 
 <EmojiPicker bind:this={emojis} />
+<AskToSend bind:this={asking} />
 
 {#if photo}
   <div class="photo" role="dialog" aria-label="Photo">

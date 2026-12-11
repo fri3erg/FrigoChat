@@ -5,6 +5,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
 
 use crate::Agent;
+use crate::act::TURNED_OFF;
 
 const INSTRUCTIONS: &str = r#"FrigoChat is the user's WhatsApp on this PC.
 - Find a chat with find_chats first; the other tools take its reference (c-…). If more than one fits, ask the user.
@@ -15,8 +16,6 @@ const INSTRUCTIONS: &str = r#"FrigoChat is the user's WhatsApp on this PC.
 - Read only the chats the request is about.
 - If a send is not confirmed, don't repeat it. Tell the user.
 - Files: give full paths. find_files searches Desktop, Documents and Downloads. get_file gives you the file of a message."#;
-const TURNED_OFF: &str =
-    "The assistant is turned off. The user can turn it on in FrigoChat: ⋮ menu, Assistant.";
 /// Tools that change nothing, so that a call can be repeated.
 const READING: [&str; 5] = [
     "find_chats",
