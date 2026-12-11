@@ -10,6 +10,8 @@ const KEPT_SECS: i64 = 90 * 24 * 3600;
 /// The results of a send that reached nobody.
 pub const NOT_SENT: &str = "not sent";
 pub const REFUSED: &str = "refused by the user";
+/// It may have reached them.
+pub const NOT_CONFIRMED: &str = "not confirmed";
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Entry {
@@ -21,7 +23,8 @@ pub struct Entry {
     pub result: String,
 }
 
-pub fn add(conn: &Connection, entry: &Entry) -> Result<()> {
+/// Returns the number of the entry.
+pub fn add(conn: &Connection, entry: &Entry) -> Result<i64> {
     conn.prepare_cached(
         "INSERT INTO agent_log (ts, caller, action, chat, detail, result) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
     )?
@@ -33,8 +36,17 @@ pub fn add(conn: &Connection, entry: &Entry) -> Result<()> {
         &entry.detail,
         &entry.result,
     ))?;
+    let number = conn.last_insert_rowid();
     conn.prepare_cached("DELETE FROM agent_log WHERE ts < ?1")?
         .execute([entry.ts - KEPT_SECS])?;
+    Ok(number)
+}
+
+pub fn set_result(conn: &Connection, number: i64, result: &str) -> Result<()> {
+    conn.execute(
+        "UPDATE agent_log SET result = ?2 WHERE id = ?1",
+        (number, result),
+    )?;
     Ok(())
 }
 

@@ -2,6 +2,8 @@
 //! assistant following its instructions.
 
 mod act;
+mod mcp;
+pub mod pipe;
 mod read;
 mod refs;
 mod show;

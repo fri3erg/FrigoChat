@@ -255,3 +255,47 @@ async fn a_chat_can_be_muted_pinned_and_archived() {
     assert!(error.to_string().contains("8h, week, always or off"));
     assert!(change(None, None, None).await.is_err());
 }
+
+#[tokio::test]
+async fn only_files_on_this_pc_are_touched() {
+    let app = app();
+    for path in [
+        r"\\server\share\a.pdf",
+        "//server/share/a.pdf",
+        r"\\?\UNC\server\share\a.pdf",
+        r"\\.\pipe\something",
+    ] {
+        let error = app
+            .agent
+            .send(&app.chat(ANNA), None, &[path.into()], None)
+            .await;
+        let error = error.unwrap_err().to_string();
+        assert!(error.contains("is not on this PC"), "{error}");
+    }
+    let file = file(&app, "a.pdf");
+    let long = format!(r"\\?\{file}");
+    let answer = app.agent.send(&app.chat(ANNA), None, &[long], None).await;
+    answer.unwrap();
+}
+
+#[tokio::test]
+async fn nothing_is_sent_that_cannot_be_noted() {
+    let app = app();
+    let no_log = "ALTER TABLE agent_log RENAME COLUMN detail TO other";
+    app.conn().execute_batch(no_log).unwrap();
+    let answer = app.agent.send(&app.chat(ANNA), Some("a"), &[], None).await;
+    assert!(answer.is_err());
+    assert!(sent(&app).is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_send_counts_even_if_nobody_waits_for_it() {
+    let mut fake = FakeWaClient::new(vec![]);
+    fake.never_answers = true;
+    let app = with(fake);
+    let chat = app.chat(ANNA);
+    let send = app.agent.send(&chat, Some("a"), &[], None);
+    let gone = tokio::time::timeout(Duration::from_secs(1), send).await;
+    assert!(gone.is_err());
+    assert_eq!(results(&app), ["not confirmed"]);
+}

@@ -1,11 +1,11 @@
 //! Sending, drafting and changing chats, and the limits for that.
 
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf, Prefix};
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail, ensure};
 use chrono::{Local, TimeZone};
-use frigo_core::db::agent_log::{self, Entry, NOT_SENT, REFUSED};
+use frigo_core::db::agent_log::{self, Entry, NOT_CONFIRMED, NOT_SENT, REFUSED};
 use frigo_core::db::kv;
 use frigo_core::model::{Ack, Chat, Jid};
 use frigo_core::sync::{ConnState, UiEvent};
@@ -61,6 +61,13 @@ impl Agent {
 
     /// Never pass on what was written, or names of files.
     pub(crate) fn log(&self, action: &str, chat: Option<&Jid>, detail: String, result: &str) {
+        if let Err(e) = self.note(action, chat, detail, result) {
+            tracing::error!("could not note what the assistant did: {e:#}");
+        }
+    }
+
+    /// Like [`Self::log`]. Returns the number of the entry.
+    fn note(&self, action: &str, chat: Option<&Jid>, detail: String, result: &str) -> Result<i64> {
         let entry = Entry {
             ts: unix_now(),
             caller: "pc".into(),
@@ -69,12 +76,8 @@ impl Agent {
             detail,
             result: result.into(),
         };
-        let added = self
-            .runtime
-            .with_writer(|conn| agent_log::add(conn, &entry));
-        if let Err(e) = added {
-            tracing::error!("could not note what the assistant did: {e:#}");
-        }
+        self.runtime
+            .with_writer(|conn| agent_log::add(conn, &entry))
     }
 
     /// Sends text and files at once. With files, the text is the caption of the first one.
@@ -104,11 +107,21 @@ impl Agent {
                 tokio::time::sleep_until(last + PAUSE).await;
             }
         }
+        // Noted first: it counts even if this ends early, and nothing goes out that can't be noted.
+        let number = self.note("send", Some(&jid), detail, NOT_CONFIRMED)?;
+        if others {
+            *last = Some(Instant::now());
+        }
         let (result, answer) = self.send_now(&draft).await;
         if others {
             *last = Some(Instant::now());
         }
-        self.log("send", Some(&jid), detail, result);
+        let noted = self
+            .runtime
+            .with_writer(|conn| agent_log::set_result(conn, number, result));
+        if let Err(e) = noted {
+            tracing::error!("could not note how a send ended: {e:#}");
+        }
         Ok(answer)
     }
 
@@ -131,7 +144,7 @@ impl Agent {
                 Ok(Ack::Pending) if done == 0 => {
                     let answer = "WhatsApp has not confirmed it yet. Don't send it again: the user can see in \
                                   FrigoChat whether it went out.";
-                    return ("not confirmed", answer.into());
+                    return (NOT_CONFIRMED, answer.into());
                 }
                 Ok(Ack::Pending) => "WhatsApp has not confirmed the next one yet".to_string(),
                 Ok(Ack::Failed) => {
@@ -174,9 +187,11 @@ impl Agent {
             }
             None => self.runtime.send_text(&draft.chat, &draft.text, quoted)?,
         };
-        self.runtime
-            .outcome(&draft.chat, &sent.message.id, ANSWER_WITHIN)
-            .await
+        // It is on its way: not knowing more doesn't mean that it failed.
+        let outcome = self
+            .runtime
+            .outcome(&draft.chat, &sent.message.id, ANSWER_WITHIN);
+        Ok(outcome.await.unwrap_or(Ack::Pending))
     }
 
     /// Puts text and files in the message box of a chat.
@@ -296,6 +311,14 @@ impl Agent {
         } else {
             let path = Path::new(name);
             ensure!(path.is_absolute(), "\"{name}\" is not a full path");
+            // Only looking at a file on a server would tell that server who the user is.
+            let on_a_drive = match path.components().next() {
+                Some(Component::Prefix(start)) => {
+                    matches!(start.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_))
+                }
+                _ => false,
+            };
+            ensure!(on_a_drive, "\"{name}\" is not on this PC");
             path.to_path_buf()
         };
         let about = tokio::fs::metadata(&path)
