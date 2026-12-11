@@ -1,0 +1,257 @@
+use std::sync::atomic::Ordering;
+
+use frigo_core::fake::FakeWaClient;
+use frigo_core::model::MessageKind;
+
+use super::*;
+use crate::testing::{ANNA, TestApp, media, text};
+
+const ME: &str = "me@s.whatsapp.net";
+
+fn app() -> TestApp {
+    with(FakeWaClient::new(vec![]))
+}
+
+fn with(fake: FakeWaClient) -> TestApp {
+    let mut photo = text("photo", ANNA, "", 2);
+    photo.kind = MessageKind::Image;
+    photo.media = Some(media("image/jpeg"));
+    let messages = vec![text("1", ANNA, "a", 1), photo, text("2", ME, "b", 3)];
+    let app = TestApp::with(fake, messages);
+    app.name(ANNA, "Anna");
+    app
+}
+
+fn file(app: &TestApp, name: &str) -> String {
+    let path = app.dir.path().join(name);
+    std::fs::write(&path, "content").unwrap();
+    path.to_string_lossy().into_owned()
+}
+
+fn sent(app: &TestApp) -> Vec<String> {
+    let sent = app.fake.sent.lock().unwrap();
+    sent.iter().map(|(_, what)| what.clone()).collect()
+}
+
+fn results(app: &TestApp) -> Vec<String> {
+    let all = app.agent.activity(100).unwrap();
+    all.into_iter().map(|e| e.result).collect()
+}
+
+#[tokio::test]
+async fn text_and_files_go_out_in_order() {
+    let app = app();
+    let chat = app.chat(ANNA);
+    let answer = app.agent.send(&chat, Some("hi"), &[], None).await.unwrap();
+    assert_eq!(answer, "Sent to \"Anna\".");
+
+    let files = [file(&app, "a.pdf"), file(&app, "b.pdf")];
+    let reply = app.agent.refs.message(&Jid(ANNA.into()), "1");
+    let answer = app
+        .agent
+        .send(&chat, Some("here"), &files, Some(&reply))
+        .await;
+    assert_eq!(answer.unwrap(), "Sent to \"Anna\", with 2 files.");
+    let sent = sent(&app);
+    assert_eq!(sent[..2], ["hi", "here"]);
+    assert!(sent[2].ends_with("b.pdf"));
+    assert_eq!(results(&app), ["sent", "sent"]);
+}
+
+#[tokio::test]
+async fn one_bad_file_stops_the_whole_send() {
+    let app = app();
+    let good = file(&app, "good.pdf");
+    let path = |p: std::path::PathBuf| p.to_string_lossy().into_owned();
+    for (bad, problem) in [
+        (path(app.dir.path().join("missing.pdf")), "cannot read"),
+        (path(app.dir.path().into()), "is not a file"),
+        ("relative.pdf".into(), "is not a full path"),
+        ("m-zzzzzzzz".into(), "I don't know this message"),
+    ] {
+        let files = [good.clone(), bad];
+        let error = app.agent.send(&app.chat(ANNA), None, &files, None).await;
+        let error = format!("{:#}", error.unwrap_err());
+        assert!(error.contains(problem), "{error}");
+    }
+    let many = vec![good.clone(); 11];
+    let error = app.agent.send(&app.chat(ANNA), None, &many, None).await;
+    assert!(error.unwrap_err().to_string().contains("at most 10 files"));
+    let nothing = app.agent.send(&app.chat(ANNA), Some(" "), &[], None).await;
+    assert!(nothing.is_err());
+    assert!(sent(&app).is_empty());
+}
+
+#[tokio::test]
+async fn a_file_that_is_too_large_is_refused() {
+    let mut app = app();
+    std::sync::Arc::get_mut(&mut app.agent).unwrap().most_bytes = 3;
+    let files = [file(&app, "a.pdf")];
+    let error = app.agent.send(&app.chat(ANNA), None, &files, None).await;
+    assert!(error.unwrap_err().to_string().contains("is too large"));
+    assert!(sent(&app).is_empty());
+}
+
+#[tokio::test]
+async fn a_photo_of_a_message_can_be_sent_on() {
+    let app = app();
+    let photo = app.agent.refs.message(&Jid(ANNA.into()), "photo");
+    let answer = app.agent.send(&app.chat(ME), None, &[photo], None).await;
+    assert!(answer.unwrap().ends_with("with 1 file."));
+    assert!(sent(&app)[0].ends_with(".jpg"));
+}
+
+#[tokio::test]
+async fn a_send_that_fails_says_so() {
+    let mut fake = FakeWaClient::new(vec![]);
+    fake.fail_sends = true;
+    let app = with(fake);
+    let answer = app.agent.send(&app.chat(ANNA), Some("hi"), &[], None).await;
+    let answer = answer.unwrap();
+    assert!(answer.starts_with("Not sent: ") && answer.ends_with("Nothing else was tried."));
+    assert_eq!(results(&app), ["not sent"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_send_without_an_answer_is_not_repeated() {
+    let mut fake = FakeWaClient::new(vec![]);
+    fake.never_answers = true;
+    let app = with(fake);
+    let answer = app.agent.send(&app.chat(ANNA), Some("hi"), &[], None).await;
+    assert!(answer.unwrap().contains("Don't send it again"));
+    assert_eq!(results(&app), ["not confirmed"]);
+}
+
+#[tokio::test]
+async fn thirty_sends_a_day_and_the_own_chat_is_free() {
+    let app = app();
+    let add = |ts, count| {
+        let conn = app.conn();
+        for _ in 0..count {
+            let entry = Entry {
+                ts,
+                caller: "pc".into(),
+                action: "send".into(),
+                chat: Some(Jid(ANNA.into())),
+                detail: "text".into(),
+                result: "sent".into(),
+            };
+            agent_log::add(&conn, &entry).unwrap();
+        }
+    };
+    add(unix_now() - 2 * 24 * 3600, 30);
+    add(unix_now(), 29);
+    let anna = app.chat(ANNA);
+    app.agent.send(&anna, Some("30"), &[], None).await.unwrap();
+    let error = app.agent.send(&anna, Some("31"), &[], None).await;
+    let error = error.unwrap_err().to_string();
+    assert!(
+        error.starts_with("Limit reached: 30 sends to other people"),
+        "{error}"
+    );
+    let own = app.agent.send(&app.chat(ME), Some("note"), &[], None).await;
+    own.unwrap();
+    assert_eq!(sent(&app), ["30", "note"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn sends_are_three_seconds_apart() {
+    let app = app();
+    let (start, chat) = (Instant::now(), app.chat(ANNA));
+    let (a, b) = tokio::join!(
+        app.agent.send(&chat, Some("a"), &[], None),
+        app.agent.send(&chat, Some("b"), &[], None)
+    );
+    (a.unwrap(), b.unwrap());
+    assert!(start.elapsed() >= PAUSE);
+    assert_eq!(sent(&app).len(), 2);
+}
+
+#[tokio::test]
+async fn the_user_can_be_asked_first() {
+    let app = app();
+    let chat = app.chat(ANNA);
+    app.desk.refuses.store(true, Ordering::SeqCst);
+    let free = app.agent.send(&chat, Some("not asked"), &[], None).await;
+    assert_eq!(free.unwrap(), "Sent to \"Anna\".");
+    assert!(app.desk.asked.lock().unwrap().is_empty());
+
+    let ask = Settings {
+        enabled: true,
+        ask: true,
+    };
+    app.agent.set_settings(ask).unwrap();
+    assert_eq!(app.agent.settings().unwrap(), ask);
+    let refused = app.agent.send(&chat, Some("asked"), &[], None).await;
+    assert_eq!(refused.unwrap(), "The user chose not to send it.");
+    assert_eq!(app.desk.asked.lock().unwrap()[0].text, "asked");
+    assert_eq!(sent(&app), ["not asked"]);
+}
+
+#[tokio::test]
+async fn a_draft_reaches_the_window() {
+    let app = app();
+    let chat = app.chat(ANNA);
+    let files = [file(&app, "a.pdf")];
+    let reply = app.agent.refs.message(&Jid(ANNA.into()), "1");
+    let answer = app
+        .agent
+        .draft(&chat, Some("look"), &files, Some(&reply))
+        .await;
+    assert!(answer.unwrap().starts_with("Drafted for \"Anna\""));
+    let expected = Draft {
+        chat: Jid(ANNA.into()),
+        name: "Anna".into(),
+        text: "look".into(),
+        files: vec![files[0].clone().into()],
+        quoted: Some("1".into()),
+    };
+    assert_eq!(app.desk.drafts.lock().unwrap()[..], [expected]);
+
+    app.desk.refuses.store(true, Ordering::SeqCst);
+    let answer = app.agent.draft(&chat, Some("look"), &[], None).await;
+    assert_eq!(
+        answer.unwrap(),
+        "The message box of \"Anna\" is not empty, so nothing was changed."
+    );
+    assert!(sent(&app).is_empty());
+}
+
+#[tokio::test]
+async fn the_log_has_no_content() {
+    let app = app();
+    let chat = app.chat(ANNA);
+    let files = [file(&app, "private.pdf")];
+    let sent = app.agent.send(&chat, Some("secret"), &files, None).await;
+    sent.unwrap();
+    app.agent.read_chat(&chat, 30, None, None).unwrap();
+    app.agent.search_messages("secret", None, 5).unwrap();
+    app.agent.find_chats(Some("Anna")).unwrap();
+    let all = app.agent.activity(10).unwrap();
+    let text = serde_json::to_string(&all).unwrap();
+    for word in ["secret", "private", "Anna"] {
+        assert!(!text.contains(word), "{text}");
+    }
+    let details: Vec<&str> = all.iter().rev().map(|e| e.detail.as_str()).collect();
+    assert_eq!(details[..2], ["text, 1 file", "3 messages"]);
+    assert_eq!(all.len(), 4);
+}
+
+#[tokio::test]
+async fn a_chat_can_be_muted_pinned_and_archived() {
+    let app = app();
+    let chat = app.chat(ANNA);
+    let anna = || {
+        let chats = app.agent.runtime.chats().unwrap();
+        chats.into_iter().find(|c| c.jid.0 == ANNA).unwrap()
+    };
+    let change = |mute, pinned, archived| app.agent.change_chat(&chat, mute, pinned, archived);
+    let answer = change(Some("week"), Some(true), None).await.unwrap();
+    assert_eq!(answer, "\"Anna\" is now muted for a week, pinned.");
+    assert!(anna().muted && anna().pinned);
+    change(Some("off"), None, Some(true)).await.unwrap();
+    assert!(!anna().muted && anna().archived);
+    let error = change(Some("sometimes"), None, None).await.unwrap_err();
+    assert!(error.to_string().contains("8h, week, always or off"));
+    assert!(change(None, None, None).await.is_err());
+}

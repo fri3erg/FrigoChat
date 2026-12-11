@@ -577,6 +577,24 @@ impl Runtime {
             .context("the message was not stored")
     }
 
+    /// Whether WhatsApp has a message: its status once it is known, or `Pending` when the time is up.
+    pub async fn outcome(&self, chat: &Jid, id: &str, within: Duration) -> Result<Ack> {
+        let end = tokio::time::Instant::now() + within;
+        loop {
+            let message =
+                messages::get(&lock(&self.reader), chat, id)?.context("no such message")?;
+            if message.status != Ack::Pending || tokio::time::Instant::now() >= end {
+                return Ok(message.status);
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    }
+
+    /// For what has its own tables.
+    pub fn with_writer<T>(&self, f: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
+        f(&lock(&self.writer))
+    }
+
     fn finish_send(&self, message: &Message, sent: Result<()>) {
         let (chat, id) = (message.chat.clone(), message.id.clone());
         let stored = match sent {

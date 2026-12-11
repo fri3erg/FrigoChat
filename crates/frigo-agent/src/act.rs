@@ -1,0 +1,344 @@
+//! Sending, drafting and changing chats, and the limits for that.
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use anyhow::{Context, Result, bail, ensure};
+use chrono::{Local, TimeZone};
+use frigo_core::db::agent_log::{self, Entry, NOT_SENT, REFUSED};
+use frigo_core::db::kv;
+use frigo_core::model::{Ack, Chat, Jid};
+use frigo_core::sync::{ConnState, UiEvent};
+use frigo_core::unix_now;
+use serde::{Deserialize, Serialize};
+use tokio::time::Instant;
+
+use crate::{Agent, Draft};
+
+const SENDS_A_DAY: u32 = 30;
+const MOST_FILES: usize = 10;
+/// Between two sends to other people.
+const PAUSE: Duration = Duration::from_secs(3);
+/// Programs that use tools often give up after a minute.
+const ANSWER_WITHIN: Duration = Duration::from_secs(50);
+const PINNED: usize = 3;
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+pub struct Settings {
+    /// Whether the tools do anything at all.
+    pub enabled: bool,
+    /// Whether the user is asked before each send.
+    pub ask: bool,
+}
+
+const ENABLED: &str = "agent.enabled";
+const ASK: &str = "agent.ask";
+
+impl Agent {
+    pub fn settings(&self) -> Result<Settings> {
+        self.runtime.with_writer(|conn| {
+            let on = |key| Ok::<_, anyhow::Error>(kv::get(conn, key)?.is_some_and(|v| v == b"1"));
+            Ok(Settings {
+                enabled: on(ENABLED)?,
+                ask: on(ASK)?,
+            })
+        })
+    }
+
+    pub fn set_settings(&self, settings: Settings) -> Result<()> {
+        self.runtime.with_writer(|conn| {
+            for (key, on) in [(ENABLED, settings.enabled), (ASK, settings.ask)] {
+                kv::put(conn, key, if on { b"1" } else { b"0" })?;
+            }
+            Ok(())
+        })
+    }
+
+    pub fn activity(&self, limit: u32) -> Result<Vec<Entry>> {
+        self.runtime
+            .with_writer(|conn| agent_log::newest(conn, limit))
+    }
+
+    /// Never pass on what was written, or names of files.
+    pub(crate) fn log(&self, action: &str, chat: Option<&Jid>, detail: String, result: &str) {
+        let entry = Entry {
+            ts: unix_now(),
+            caller: "pc".into(),
+            action: action.into(),
+            chat: chat.cloned(),
+            detail,
+            result: result.into(),
+        };
+        let added = self
+            .runtime
+            .with_writer(|conn| agent_log::add(conn, &entry));
+        if let Err(e) = added {
+            tracing::error!("could not note what the assistant did: {e:#}");
+        }
+    }
+
+    /// Sends text and files at once. With files, the text is the caption of the first one.
+    pub async fn send(
+        &self,
+        chat: &str,
+        text: Option<&str>,
+        files: &[String],
+        reply_to: Option<&str>,
+    ) -> Result<String> {
+        let chat = self.chat_of(chat)?;
+        let draft = self.prepare(&chat, text, files, reply_to).await?;
+        let others = self.runtime.own_address().as_ref() != Some(&chat.jid);
+        if others {
+            self.check_limit()?;
+        }
+        let (jid, detail) = (chat.jid.clone(), about(&draft));
+        if self.settings()?.ask && !self.desk.confirm(draft.clone()).await? {
+            self.log("send", Some(&jid), detail, REFUSED);
+            return Ok("The user chose not to send it.".into());
+        }
+        // One at a time.
+        let mut last = self.last_send.lock().await;
+        if others {
+            self.check_limit()?;
+            if let Some(last) = *last {
+                tokio::time::sleep_until(last + PAUSE).await;
+            }
+        }
+        let (result, answer) = self.send_now(&draft).await;
+        if others {
+            *last = Some(Instant::now());
+        }
+        self.log("send", Some(&jid), detail, result);
+        Ok(answer)
+    }
+
+    /// Returns the result for the log, and the answer for the assistant.
+    async fn send_now(&self, draft: &Draft) -> (&'static str, String) {
+        let name = &draft.name;
+        let not_sent = |why: &str| {
+            let answer = format!("Not sent: {why}. Nothing else was tried.");
+            (NOT_SENT, answer)
+        };
+        if !matches!(
+            self.runtime.status(),
+            None | Some(UiEvent::Connection(ConnState::Connected))
+        ) {
+            return not_sent("FrigoChat is not connected to WhatsApp right now");
+        }
+        let count = draft.files.len().max(1);
+        for done in 0..count {
+            let failure = match self.send_part(draft, done).await {
+                Ok(Ack::Pending) if done == 0 => {
+                    let answer = "WhatsApp has not confirmed it yet. Don't send it again: the user can see in \
+                                  FrigoChat whether it went out.";
+                    return ("not confirmed", answer.into());
+                }
+                Ok(Ack::Pending) => "WhatsApp has not confirmed the next one yet".to_string(),
+                Ok(Ack::Failed) => {
+                    "WhatsApp did not take it; the user can try again in FrigoChat".into()
+                }
+                Ok(_) => continue,
+                Err(e) => format!("{e:#}"),
+            };
+            if done == 0 {
+                return not_sent(&failure);
+            }
+            let (were, ones) = if done == 1 {
+                ("was", "one")
+            } else {
+                ("were", "ones")
+            };
+            let answer = format!(
+                "Only {done} of {count} files {were} sent to \"{name}\": {failure}. Don't send the first {ones} again."
+            );
+            return ("partly sent", answer);
+        }
+        let with = match draft.files.len() {
+            0 => String::new(),
+            1 => ", with 1 file".into(),
+            n => format!(", with {n} files"),
+        };
+        ("sent", format!("Sent to \"{name}\"{with}."))
+    }
+
+    /// Sends the text, or the file with this number, and waits for WhatsApp.
+    async fn send_part(&self, draft: &Draft, number: usize) -> Result<Ack> {
+        // The text and the reply go with the first file.
+        let text = Some(draft.text.as_str()).filter(|t| number == 0 && !t.is_empty());
+        let quoted = draft.quoted.clone().filter(|_| number == 0);
+        let sent = match draft.files.get(number) {
+            Some(file) => {
+                self.runtime
+                    .send_file(&draft.chat, file, text, quoted)
+                    .await?
+            }
+            None => self.runtime.send_text(&draft.chat, &draft.text, quoted)?,
+        };
+        self.runtime
+            .outcome(&draft.chat, &sent.message.id, ANSWER_WITHIN)
+            .await
+    }
+
+    /// Puts text and files in the message box of a chat.
+    pub async fn draft(
+        &self,
+        chat: &str,
+        text: Option<&str>,
+        files: &[String],
+        reply_to: Option<&str>,
+    ) -> Result<String> {
+        let chat = self.chat_of(chat)?;
+        let draft = self.prepare(&chat, text, files, reply_to).await?;
+        let (name, detail) = (chat.name, about(&draft));
+        let (result, answer) = if self.desk.draft(draft).await? {
+            let answer = format!(
+                "Drafted for \"{name}\" in FrigoChat. It is not sent: the user checks it and sends it there."
+            );
+            ("drafted", answer)
+        } else {
+            let answer =
+                format!("The message box of \"{name}\" is not empty, so nothing was changed.");
+            ("box not empty", answer)
+        };
+        self.log("draft", Some(&chat.jid), detail, result);
+        Ok(answer)
+    }
+
+    pub async fn change_chat(
+        &self,
+        chat: &str,
+        mute: Option<&str>,
+        pinned: Option<bool>,
+        archived: Option<bool>,
+    ) -> Result<String> {
+        let chat = self.chat_of(chat)?;
+        let hours = |n: i64| Some(unix_now() + n * 3600);
+        let until = match mute {
+            None => None,
+            Some("8h") => Some((hours(8), "muted for 8 hours")),
+            Some("week") => Some((hours(7 * 24), "muted for a week")),
+            Some("always") => Some((None, "muted")),
+            Some("off") => Some((Some(0), "not muted")),
+            Some(other) => bail!("mute can be 8h, week, always or off, not {other}"),
+        };
+        if pinned == Some(true) && !chat.pinned {
+            let already = self.runtime.chats()?.iter().filter(|c| c.pinned).count();
+            ensure!(already < PINNED, "WhatsApp allows three pinned chats");
+        }
+        let mut now = Vec::new();
+        if let Some((until, label)) = until {
+            self.runtime.set_muted(&chat.jid, until).await?;
+            now.push(label);
+        }
+        // Archiving unpins, so it goes first.
+        if let Some(archived) = archived {
+            self.runtime.set_archived(&chat.jid, archived).await?;
+            now.push(if archived { "archived" } else { "not archived" });
+        }
+        if let Some(pinned) = pinned {
+            self.runtime.set_pinned(&chat.jid, pinned).await?;
+            now.push(if pinned { "pinned" } else { "not pinned" });
+        }
+        ensure!(
+            !now.is_empty(),
+            "say what to change: mute, pinned or archived"
+        );
+        let now = now.join(", ");
+        self.log("change_chat", Some(&chat.jid), now.clone(), "done");
+        Ok(format!("\"{}\" is now {now}.", chat.name))
+    }
+
+    /// Checks everything before anything is done, so that nobody gets half of it.
+    async fn prepare(
+        &self,
+        chat: &Chat,
+        text: Option<&str>,
+        files: &[String],
+        reply_to: Option<&str>,
+    ) -> Result<Draft> {
+        let text = text.unwrap_or_default().trim();
+        ensure!(
+            !text.is_empty() || !files.is_empty(),
+            "there is no text and no file"
+        );
+        ensure!(!chat.left, "the user is no longer in this group");
+        ensure!(
+            files.len() <= MOST_FILES,
+            "at most {MOST_FILES} files at a time, not {}",
+            files.len()
+        );
+        let quoted = match reply_to {
+            None => None,
+            Some(name) => {
+                let (of, id) = self.message_of(name)?;
+                ensure!(of == chat.jid, "the message to reply to is in another chat");
+                Some(id)
+            }
+        };
+        let mut paths = Vec::new();
+        for file in files {
+            paths.push(self.file(file).await?);
+        }
+        Ok(Draft {
+            chat: chat.jid.clone(),
+            name: chat.name.clone(),
+            text: text.into(),
+            files: paths,
+            quoted,
+        })
+    }
+
+    /// A full path, or the photo or file of a message.
+    async fn file(&self, name: &str) -> Result<PathBuf> {
+        let path = if name.starts_with("m-") {
+            let (chat, id) = self.message_of(name)?;
+            self.runtime.download(&chat, &id).await?
+        } else {
+            let path = Path::new(name);
+            ensure!(path.is_absolute(), "\"{name}\" is not a full path");
+            path.to_path_buf()
+        };
+        let about = tokio::fs::metadata(&path)
+            .await
+            .with_context(|| format!("cannot read \"{name}\""))?;
+        ensure!(about.is_file(), "\"{name}\" is not a file");
+        ensure!(
+            about.len() <= self.most_bytes,
+            "\"{name}\" is too large: at most {} MB",
+            self.most_bytes / 1_000_000
+        );
+        Ok(path)
+    }
+
+    fn check_limit(&self) -> Result<()> {
+        let midnight = Local::now().date_naive().and_hms_opt(0, 0, 0);
+        let midnight = midnight.and_then(|m| Local.from_local_datetime(&m).earliest());
+        // There is no midnight on some days when the clocks change.
+        let since = midnight.map_or_else(|| unix_now() - 24 * 3600, |m| m.timestamp());
+        let own = self.runtime.own_address();
+        let sends = self
+            .runtime
+            .with_writer(|conn| agent_log::sends_since(conn, since, own.as_ref()))?;
+        ensure!(
+            sends < SENDS_A_DAY,
+            "Limit reached: {SENDS_A_DAY} sends to other people in a day. Use a draft instead."
+        );
+        Ok(())
+    }
+}
+
+/// What the log says about a message.
+fn about(draft: &Draft) -> String {
+    let files = match draft.files.len() {
+        0 => None,
+        1 => Some("1 file".to_string()),
+        n => Some(format!("{n} files")),
+    };
+    let text = (!draft.text.is_empty()).then(|| "text".to_string());
+    let parts: Vec<String> = text.into_iter().chain(files).collect();
+    parts.join(", ")
+}
+
+#[cfg(test)]
+#[path = "act_tests.rs"]
+mod tests;

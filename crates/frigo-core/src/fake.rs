@@ -25,6 +25,8 @@ pub struct FakeWaClient {
     pub sticker_downloads: AtomicU32,
     ids: AtomicU32,
     pub fail_sends: bool,
+    /// Sends never end, as when WhatsApp doesn't confirm them.
+    pub never_answers: bool,
     pub fail_downloads: bool,
 }
 
@@ -40,11 +42,15 @@ impl FakeWaClient {
             sticker_downloads: AtomicU32::new(0),
             ids: AtomicU32::new(0),
             fail_sends: false,
+            never_answers: false,
             fail_downloads: false,
         }
     }
 
-    fn record(&self, chat: &Jid, text: String) -> Result<()> {
+    async fn record(&self, chat: &Jid, text: String) -> Result<()> {
+        if self.never_answers {
+            std::future::pending::<()>().await;
+        }
         if self.fail_sends {
             bail!("scripted send failure");
         }
@@ -78,7 +84,7 @@ impl WaClient for FakeWaClient {
         text: &str,
         _quoted: Option<&str>,
     ) -> Result<()> {
-        self.record(chat, text.to_string())
+        self.record(chat, text.to_string()).await
     }
 
     async fn send_media(
@@ -90,7 +96,7 @@ impl WaClient for FakeWaClient {
         _quoted: Option<&str>,
     ) -> Result<()> {
         let text = caption.map_or_else(|| path.display().to_string(), str::to_string);
-        self.record(chat, text)
+        self.record(chat, text).await
     }
 
     async fn send_sticker(
@@ -101,6 +107,7 @@ impl WaClient for FakeWaClient {
         _quoted: Option<&str>,
     ) -> Result<()> {
         self.record(chat, format!("sticker {}", path.display()))
+            .await
     }
 
     async fn available_stickers(&self) -> Result<Vec<String>> {

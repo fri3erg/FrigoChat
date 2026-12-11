@@ -1,3 +1,4 @@
+pub mod agent_log;
 pub mod chats;
 pub mod contacts;
 pub mod emojis;
@@ -22,6 +23,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("v4_stickers.sql"),
     include_str!("v5_search.sql"),
     include_str!("v6_edits.sql"),
+    include_str!("v7_agent.sql"),
 ];
 
 /// Opens the database, creating or upgrading the schema as needed.

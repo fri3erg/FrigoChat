@@ -1,6 +1,7 @@
 //! What an assistant such as Claude can do with FrigoChat. Every limit is checked here: nothing depends on the
 //! assistant following its instructions.
 
+mod act;
 mod read;
 mod refs;
 mod show;
@@ -15,7 +16,9 @@ use async_trait::async_trait;
 use frigo_core::model::Jid;
 use frigo_runtime::Runtime;
 use serde::Serialize;
+use tokio::time::Instant;
 
+pub use crate::act::Settings;
 use crate::refs::Refs;
 
 /// Text and files for a chat, ready to be sent.
@@ -40,11 +43,14 @@ pub trait Desk: Send + Sync {
 
 pub struct Agent {
     runtime: Arc<Runtime>,
-    #[expect(dead_code, reason = "used from the next task on")]
     desk: Arc<dyn Desk>,
     /// Where files are searched.
     folders: Vec<PathBuf>,
     refs: Refs,
+    /// When something was last sent to somebody else. Held while sending.
+    last_send: tokio::sync::Mutex<Option<Instant>>,
+    /// The largest file to send.
+    most_bytes: u64,
 }
 
 impl Agent {
@@ -54,6 +60,8 @@ impl Agent {
             desk,
             folders,
             refs: Refs::default(),
+            last_send: tokio::sync::Mutex::default(),
+            most_bytes: 100_000_000,
         })
     }
 }
