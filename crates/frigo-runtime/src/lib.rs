@@ -247,7 +247,7 @@ impl Runtime {
     }
 
     /// The user's address, also while not connected.
-    fn own_address(&self) -> Option<Jid> {
+    pub fn own_address(&self) -> Option<Jid> {
         self.client.me().or_else(|| {
             let stored = kv::get(&lock(&self.reader), OWN_ADDRESS).ok()??;
             Some(Jid(String::from_utf8(stored).ok()?))
@@ -277,6 +277,20 @@ impl Runtime {
         limit: u32,
     ) -> Result<Vec<MessageView>> {
         views::page(&lock(&self.reader), chat, before_ts, limit)
+    }
+
+    /// The first `limit` messages after a time; oldest first.
+    pub fn messages_after(
+        &self,
+        chat: &Jid,
+        after_ts: i64,
+        limit: u32,
+    ) -> Result<Vec<MessageView>> {
+        let conn = lock(&self.reader);
+        messages::after(&conn, chat, after_ts, limit)?
+            .into_iter()
+            .map(|m| views::view(&conn, m))
+            .collect()
     }
 
     pub fn message(&self, chat: &Jid, id: &str) -> Result<Option<MessageView>> {

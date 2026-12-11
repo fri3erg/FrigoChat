@@ -222,6 +222,16 @@ pub fn page(
     .collect()
 }
 
+/// The first `limit` messages after a time; oldest first.
+pub fn after(conn: &Connection, chat: &Jid, after_ts: i64, limit: u32) -> Result<Vec<Message>> {
+    conn.prepare_cached(&format!(
+        "SELECT {COLUMNS} FROM messages WHERE chat = ?1 AND ts > ?2 ORDER BY ts, rowid LIMIT ?3"
+    ))?
+    .query_map((&chat.0, after_ts, limit), |r| Ok(read(r)))?
+    .map(|msg| with_reactions(conn, msg??))
+    .collect()
+}
+
 /// What the media gallery of a chat shows.
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
 #[serde(rename_all = "snake_case")]
