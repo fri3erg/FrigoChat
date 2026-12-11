@@ -3,6 +3,8 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use frigo_agent::connect::{self, Link, Target};
+use frigo_agent::{Agent, Settings};
 use frigo_core::db::messages::Gallery;
 use frigo_core::db::stickers::Sticker;
 use frigo_core::db::views::MessageView;
@@ -252,4 +254,72 @@ pub async fn emoji_used(app: App<'_>, emoji: String) -> Answer<()> {
 #[tauri::command]
 pub fn answer_desk(window: State<'_, Arc<Window>>, id: u64, yes: bool) {
     window.answer(id, yes);
+}
+
+#[derive(Serialize)]
+pub struct Assistant {
+    enabled: bool,
+    ask: bool,
+    code: Link,
+    desktop: Link,
+}
+
+#[tauri::command]
+pub async fn get_assistant(agent: State<'_, Arc<Agent>>) -> Answer<Assistant> {
+    let settings = answer(agent.settings())?;
+    let links = tauri::async_runtime::spawn_blocking(|| {
+        let app = std::env::current_exe()?;
+        let state = |target| connect::state(target, &app);
+        anyhow::Ok((state(Target::Code), state(Target::Desktop)))
+    });
+    let (code, desktop) = answer(links.await.map_err(Into::into).flatten())?;
+    Ok(Assistant {
+        enabled: settings.enabled,
+        ask: settings.ask,
+        code,
+        desktop,
+    })
+}
+
+#[tauri::command]
+pub async fn set_assistant(agent: State<'_, Arc<Agent>>, enabled: bool, ask: bool) -> Answer<()> {
+    answer(agent.set_settings(Settings { enabled, ask }))
+}
+
+/// Tells one of the Claude programs about the tools.
+#[tauri::command]
+pub async fn add_to_claude(target: Target) -> Answer<()> {
+    let added = tauri::async_runtime::spawn_blocking(move || {
+        connect::add(target, &std::env::current_exe()?)
+    });
+    answer(added.await.map_err(Into::into).flatten())
+}
+
+#[derive(Serialize)]
+pub struct Activity {
+    ts: i64,
+    action: String,
+    /// Of the chat, if it was about one.
+    name: Option<String>,
+    detail: String,
+    result: String,
+}
+
+#[tauri::command]
+pub async fn get_activity(
+    app: App<'_>,
+    agent: State<'_, Arc<Agent>>,
+    limit: u32,
+) -> Answer<Vec<Activity>> {
+    let chats = answer(app.chats())?;
+    let name = |jid: &Jid| chats.iter().find(|c| c.jid == *jid).map(|c| c.name.clone());
+    let entries = answer(agent.activity(limit))?;
+    let activity = entries.into_iter().map(|e| Activity {
+        ts: e.ts,
+        action: e.action,
+        name: e.chat.as_ref().and_then(name),
+        detail: e.detail,
+        result: e.result,
+    });
+    Ok(activity.collect())
 }

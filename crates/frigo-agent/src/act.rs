@@ -106,7 +106,8 @@ impl Agent {
             self.check_limit()?;
         }
         let (jid, detail) = (chat.jid.clone(), about(&draft));
-        if self.settings()?.ask && !self.desk.confirm(draft.clone()).await? {
+        let asked = self.settings()?.ask;
+        if asked && !self.desk.confirm(draft.clone()).await? {
             self.log("send", Some(&jid), detail, REFUSED);
             return Ok("The user chose not to send it.".into());
         }
@@ -119,7 +120,12 @@ impl Agent {
             }
         }
         // The user may have changed their mind meanwhile.
-        ensure!(self.settings()?.enabled, TURNED_OFF);
+        let now = self.settings()?;
+        ensure!(now.enabled, TURNED_OFF);
+        ensure!(
+            asked || !now.ask,
+            "The user now wants to be asked before each send. Try again."
+        );
         // Noted first: it counts even if this ends early, and nothing goes out that can't be noted.
         let number = self.note("send", Some(&jid), detail, NOT_CONFIRMED)?;
         if others {
@@ -361,14 +367,24 @@ impl Agent {
         }
         let variable = |name| std::env::var_os(name).map(PathBuf::from);
         let of_a_program = inside(variable("APPDATA")) || inside(variable("LOCALAPPDATA"));
-        let temporary = inside(Some(std::env::temp_dir()));
-        let dotted = file
-            .iter()
-            .any(|part| part.to_string_lossy().starts_with('.'));
-        let hidden = std::fs::metadata(&file).map_or(true, |about| {
-            about.file_attributes() & HIDDEN_OR_SYSTEM != 0
-        });
-        (of_a_program && !temporary) || dotted || hidden
+        // The folder for temporary files is inside those, but what is there was made to be used.
+        let temporary = std::env::temp_dir().canonicalize().ok();
+        let temporary = temporary.filter(|t| file.starts_with(t));
+        if of_a_program && temporary.is_none() {
+            return true;
+        }
+        let parts = file
+            .ancestors()
+            .take_while(|part| Some(*part) != temporary.as_deref())
+            // A drive counts as hidden.
+            .filter(|part| part.parent().is_some());
+        parts.into_iter().any(|part| {
+            let name = part.file_name().unwrap_or_default().to_string_lossy();
+            let hidden = std::fs::metadata(part).map_or(true, |about| {
+                about.file_attributes() & HIDDEN_OR_SYSTEM != 0
+            });
+            hidden || name.starts_with('.')
+        })
     }
 
     fn check_limit(&self) -> Result<()> {

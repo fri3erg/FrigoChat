@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use async_trait::async_trait;
-use frigo_agent::{Agent, Desk, Draft, pipe};
+use frigo_agent::{Agent, Desk, Draft, connect, pipe};
 use frigo_runtime::Runtime;
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
@@ -140,6 +140,12 @@ pub fn forward() -> ! {
 
 fn start_app() -> Result<()> {
     let app = std::env::current_exe()?;
+    if connect::in_a_package() {
+        // Started from here, the app might see another copy of its own data. Explorer starts it outside, though with
+        // its window.
+        Command::new("explorer.exe").arg(app).spawn()?;
+        return Ok(());
+    }
     let start = |flags| {
         Command::new(&app)
             .arg(desktop::HIDDEN)

@@ -1,0 +1,215 @@
+<script lang="ts">
+  import { addToClaude, getActivity, getAssistant, setAssistant, type Activity, type Assistant } from './api'
+  import { attempt } from './session.svelte'
+  import { listTime } from './time'
+
+  const PROGRAMS = [
+    { target: 'code', name: 'Claude Code', after: 'Added. Start a new chat in Claude Code to use it.' },
+    { target: 'desktop', name: 'Claude Desktop', after: 'Added. Open Claude Desktop again to use it.' },
+  ] as const
+
+  let box = $state<HTMLDialogElement>()
+  let now = $state.raw<Assistant | null>(null)
+  let activity = $state.raw<Activity[]>([])
+  let adding = $state<string | null>(null)
+  /** What adding led to, by program. */
+  let notes = $state<Record<string, string>>({})
+
+  export function show() {
+    notes = {}
+    box?.showModal()
+    refresh()
+  }
+
+  async function refresh() {
+    await attempt('Could not read the settings', async () => {
+      ;[now, activity] = await Promise.all([getAssistant(), getActivity(100)])
+    })
+  }
+
+  async function set(change: Partial<Assistant>) {
+    if (!now) return
+    const { enabled, ask } = { ...now, ...change }
+    await attempt('Could not change the settings', () => setAssistant(enabled, ask))
+    await refresh()
+  }
+
+  async function add(target: 'code' | 'desktop', after: string) {
+    adding = target
+    try {
+      await addToClaude(target)
+      notes[target] = after
+    } catch (e) {
+      notes[target] = `${e}`
+    }
+    adding = null
+    await refresh()
+  }
+
+  const ACTIONS: Record<string, string> = {
+    find_chats: 'Looked for chats',
+    read_chat: 'Read',
+    search_messages: 'Searched',
+    get_file: 'Opened a file from',
+    find_files: 'Looked for files',
+    send: 'Send',
+    draft: 'Draft',
+    change_chat: 'Changed',
+  }
+  const said = (a: Activity) =>
+    [`${ACTIONS[a.action] ?? a.action}${a.name ? ` “${a.name}”` : ''}`, a.detail, ['ok', 'done'].includes(a.result) ? '' : a.result].filter(Boolean).join(', ')
+</script>
+
+<dialog bind:this={box} class="sheet assistant" aria-labelledby="assistant">
+  <h2 id="assistant">Assistant</h2>
+  {#if now}
+    <label class="switch">
+      <input type="checkbox" role="switch" checked={now.enabled} onchange={(e) => set({ enabled: e.currentTarget.checked })} />
+      <span>Let Claude use FrigoChat</span>
+    </label>
+    <p>
+      Ask Claude on this PC to find, read, draft and send. What Claude reads goes to Anthropic, like anything you tell it.
+    </p>
+    <label class="switch">
+      <input type="checkbox" role="switch" checked={now.ask} disabled={!now.enabled} onchange={(e) => set({ ask: e.currentTarget.checked })} />
+      <span>Ask me before each send</span>
+    </label>
+
+    <h3>Connected to</h3>
+    {#each PROGRAMS as { target, name, after }}
+      <div class="program">
+        <span>{name}</span>
+        {#if now[target] === 'added'}
+          <em>Added</em>
+        {:else if now[target] === 'not_installed'}
+          <em>Not installed</em>
+        {:else}
+          <button class="add" disabled={!!adding} onclick={() => add(target, after)}>{adding === target ? 'Adding…' : 'Add'}</button>
+        {/if}
+        {#if notes[target]}<small role="status">{notes[target]}</small>{/if}
+      </div>
+    {/each}
+
+    <h3>Activity</h3>
+    {#if activity.length}
+      <ul>
+        {#each activity as a}
+          <li><time>{listTime(a.ts)}</time> <span>{said(a)}</span></li>
+        {/each}
+      </ul>
+    {:else}
+      <p>Nothing yet.</p>
+    {/if}
+  {/if}
+  <footer><button class="primary" onclick={() => box?.close()}>Close</button></footer>
+</dialog>
+
+<style>
+  .assistant {
+    width: 500px;
+  }
+  .assistant[open] {
+    display: flex;
+    flex-direction: column;
+    max-height: calc(100vh - 40px);
+  }
+  .switch {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    margin-top: 16px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .switch input {
+    appearance: none;
+    flex: none;
+    width: 38px;
+    height: 22px;
+    margin: 0;
+    border: 1px solid var(--quiet);
+    border-radius: 11px;
+    background: var(--inside);
+    cursor: pointer;
+  }
+  .switch input::before {
+    content: '';
+    display: block;
+    width: 14px;
+    height: 14px;
+    margin: 3px;
+    border-radius: 50%;
+    background: var(--quiet);
+  }
+  .switch input:checked {
+    border-color: var(--green);
+    background: var(--green);
+  }
+  .switch input:checked::before {
+    margin-left: 19px;
+    background: var(--on-green);
+  }
+  .switch input:disabled {
+    opacity: 0.5;
+  }
+  p {
+    margin: 6px 0 0 50px;
+  }
+  h3 {
+    margin: 22px 0 6px;
+    font: 600 15px var(--name-font);
+  }
+  h3 + p {
+    margin-left: 0;
+  }
+  .program {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    min-height: 36px;
+  }
+  em {
+    font-style: normal;
+    color: var(--quiet);
+  }
+  small {
+    flex-basis: 100%;
+    color: var(--quiet);
+    overflow-wrap: anywhere;
+  }
+  .add {
+    padding: 5px 16px;
+    border: 1px solid var(--shelf);
+    border-radius: 8px;
+  }
+  .add:hover {
+    background: var(--hover);
+  }
+  ul {
+    flex: 1;
+    min-height: 60px;
+    max-height: 220px;
+    margin: 0;
+    padding: 0;
+    overflow-y: auto;
+    list-style: none;
+  }
+  li {
+    display: flex;
+    gap: 14px;
+    padding: 4px 0;
+  }
+  li time {
+    flex: none;
+    width: 82px;
+    color: var(--quiet);
+  }
+  li span {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  footer {
+    margin-top: 20px;
+  }
+</style>

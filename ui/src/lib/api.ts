@@ -98,6 +98,29 @@ export const onAgentAsk = (ask: (wanted: Wanted) => void) => listen<Wanted>('age
 /** `yes`: the draft is in the box, or it may be sent. */
 export const answerDesk = (id: number, yes: boolean) => invoke<void>('answer_desk', { id, yes })
 
+type Link = 'added' | 'not_added' | 'not_installed'
+export interface Assistant {
+  /** Whether Claude may use FrigoChat. */
+  enabled: boolean
+  /** Whether the user is asked before each send. */
+  ask: boolean
+  code: Link
+  desktop: Link
+}
+/** Something the assistant did. */
+export interface Activity {
+  ts: number
+  action: string
+  /** Of the chat, if it was about one. */
+  name: string | null
+  detail: string
+  result: string
+}
+export const getAssistant = () => invoke<Assistant>('get_assistant')
+export const setAssistant = (enabled: boolean, ask: boolean) => invoke<void>('set_assistant', { enabled, ask })
+export const addToClaude = (target: 'code' | 'desktop') => invoke<void>('add_to_claude', { target })
+export const getActivity = (limit: number) => invoke<Activity[]>('get_activity', { limit })
+
 /** A notification was clicked. */
 export const onOpenChat = (open: (chat: Jid) => void) => listen<Jid>('open-chat', (e) => open(e.payload))
 

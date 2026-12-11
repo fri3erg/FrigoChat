@@ -105,6 +105,8 @@ function change(jid: string, to: Partial<Chat>) {
   say({ type: 'chats_changed', data: [jid] })
 }
 
+const assistant = { enabled: false, ask: false, code: 'not_added', desktop: 'not_added' }
+
 mockWindows('main')
 mockIPC(
   (command, args: any) => {
@@ -129,6 +131,19 @@ mockIPC(
       case 'set_archived': return change(args.chat, { archived: args.archived, pinned: false })
       case 'set_muted': return change(args.chat, { muted: args.until !== 0 })
       case 'get_gallery': return (store[args.chat] ?? []).filter((m) => (args.gallery === 'files' ? ['document'] : ['image', 'video']).includes(m.kind.type)).reverse()
+      case 'get_assistant': return { ...assistant }
+      case 'set_assistant': return void Object.assign(assistant, args)
+      case 'add_to_claude': {
+        if (args.target === 'desktop') throw 'Close Claude Desktop first (also in the tray), then try again.'
+        assistant.code = 'added'
+        return
+      }
+      case 'get_activity': return [
+        { ts: now - 60, action: 'send', name: 'Ada', detail: 'text, 2 files', result: 'sent' },
+        { ts: now - 90, action: 'draft', name: 'Moving day', detail: 'text', result: 'box not empty' },
+        { ts: now - 200, action: 'read_chat', name: 'Moving day', detail: '30 messages', result: 'ok' },
+        { ts: now - 90_000, action: 'find_chats', name: null, detail: '3 chats', result: 'ok' },
+      ]
       case 'answer_desk': return void ((window as any).answers ??= []).push([args.id, args.yes])
       case 'leave_group': return change(args.group, { left: true })
       case 'list_stickers': return { fetching: false, stickers: Object.entries(stickers).map(([hash, last_used]) => ({ hash, favorite: hash.startsWith('f'), last_used, local_path: hash === 'f7' ? null : hash })) }

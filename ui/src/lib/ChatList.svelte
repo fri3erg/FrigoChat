@@ -1,6 +1,7 @@
 <script lang="ts">
   import { VList } from 'virtua/svelte'
   import { leaveGroup, logout, reconnect, searchMessages, setArchived, setMuted, setPinned, type Chat, type Jid, type MessageView } from './api'
+  import Assistant from './Assistant.svelte'
   import Avatar from './Avatar.svelte'
   import { excerpt } from './excerpt'
   import CleanUp from './CleanUp.svelte'
@@ -61,6 +62,7 @@
   let menu = $state<Menu>()
   let question = $state<Question>()
   let cleanUp = $state<CleanUp>()
+  let assistant = $state<Assistant>()
 
   const archived = $derived(all.filter((c) => c.archived).length)
 
@@ -118,6 +120,7 @@
 
   function mainMenu(e: MouseEvent) {
     menu?.show(e, [
+      { label: 'Assistant…', act: () => assistant?.show() },
       { label: 'Clean up old chats…', act: () => cleanUp?.show() },
       { label: 'Unlink this PC…', act: unlink },
     ])
@@ -232,6 +235,7 @@
 <Menu bind:this={menu} />
 <Question bind:this={question} />
 <CleanUp bind:this={cleanUp} chats={all} />
+<Assistant bind:this={assistant} />
 
 <style>
   nav {

@@ -316,6 +316,14 @@ async fn private_files_can_only_be_drafted() {
         .args(["+h", &hidden])
         .status();
     assert!(hide.unwrap().success());
+    std::fs::create_dir(app.dir.path().join("vault")).unwrap();
+    let in_hidden = file(&app, "vault/open.txt");
+    let vault = app.dir.path().join("vault");
+    let hide = std::process::Command::new("attrib")
+        .arg("+h")
+        .arg(&vault)
+        .status();
+    assert!(hide.unwrap().success());
     let programs = std::env::var("APPDATA").unwrap();
     let programs = std::fs::read_dir(programs).unwrap().flatten();
     let of_a_program = programs
@@ -328,7 +336,7 @@ async fn private_files_can_only_be_drafted() {
         .find(|f| f.path().is_file())
         .unwrap();
     let of_a_program = of_a_program.path().to_string_lossy().into_owned();
-    for private in [key, hidden, of_a_program] {
+    for private in [key, hidden, in_hidden, of_a_program] {
         let files = [private];
         let error = app.agent.send(&chat, None, &files, None).await;
         let error = error.unwrap_err().to_string();
@@ -345,22 +353,24 @@ async fn private_files_can_only_be_drafted() {
 
 #[tokio::test(start_paused = true)]
 async fn turning_it_off_stops_what_is_waiting() {
+    changed_while_waiting(false, false, "turned off").await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn asking_also_holds_for_what_is_waiting() {
+    changed_while_waiting(true, true, "now wants to be asked").await;
+}
+
+async fn changed_while_waiting(enabled: bool, ask: bool, why: &str) {
     let app = app();
     let chat = app.chat(ANNA);
-    let set = |enabled| {
-        let settings = Settings {
-            enabled,
-            ask: false,
-        };
-        app.agent.set_settings(settings).unwrap();
-    };
-    set(true);
     app.agent.send(&chat, Some("a"), &[], None).await.unwrap();
     let off = async {
         tokio::time::sleep(Duration::from_secs(1)).await;
-        set(false);
+        app.agent.set_settings(Settings { enabled, ask }).unwrap();
     };
     let (answer, ()) = tokio::join!(app.agent.send(&chat, Some("b"), &[], None), off);
-    assert!(answer.unwrap_err().to_string().contains("turned off"));
+    let error = answer.unwrap_err().to_string();
+    assert!(error.contains(why), "{error}");
     assert_eq!(sent(&app), ["a"]);
 }
