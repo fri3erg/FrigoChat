@@ -92,6 +92,9 @@ function sent(chat: string, more: Partial<MessageView>): MessageView {
   return m
 }
 
+const stickers: Record<string, number> = { r1: now - 50, r2: now - 90, ...Object.fromEntries(Array.from({ length: 60 }, (_, i) => [`f${i}`, 0])) }
+let recents = ['🙏', '😂']
+
 function change(jid: string, to: Partial<Chat>) {
   Object.assign(chats.find((c) => c.jid === jid)!, to)
   say({ type: 'chats_changed', data: [jid] })
@@ -120,6 +123,17 @@ mockIPC(
       case 'set_pinned': return change(args.chat, { pinned: args.pinned })
       case 'set_archived': return change(args.chat, { archived: args.archived, pinned: false })
       case 'leave_group': return change(args.group, { left: true })
+      case 'list_stickers': return Object.entries(stickers).map(([hash, last_used]) => ({ hash, favorite: hash.startsWith('f'), last_used }))
+      case 'get_sticker': {
+        if (args.hash === 'f5') throw new Error('the demo lost this one')
+        return picture(200, 200, `hsl(${args.hash.slice(1) * 37} 60% 55%)`)
+      }
+      case 'send_sticker': {
+        stickers[args.hash] = now
+        return sent(args.chat, { kind: { type: 'sticker' }, display: '💟 Sticker', quoted_id: args.quoted, media: media('image/webp', 30_000, 'ready', picture(200, 200, '#f2b84b')) })
+      }
+      case 'get_emoji_recents': return recents
+      case 'emoji_used': return void (recents = [args.emoji, ...recents.filter((e) => e !== args.emoji)])
       case 'paste_image': return 'C:\\pasted.png'
       case 'react': {
         const all = store[args.chat]

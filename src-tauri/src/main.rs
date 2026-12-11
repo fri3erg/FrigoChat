@@ -52,6 +52,11 @@ fn main() {
             commands::set_pinned,
             commands::set_archived,
             commands::leave_group,
+            commands::list_stickers,
+            commands::get_sticker,
+            commands::send_sticker,
+            commands::get_emoji_recents,
+            commands::emoji_used,
         ])
         .run(tauri::generate_context!())
         .expect("FrigoChat could not start");

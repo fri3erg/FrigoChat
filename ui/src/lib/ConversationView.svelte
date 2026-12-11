@@ -5,6 +5,7 @@
   import Avatar from './Avatar.svelte'
   import type { Conversation } from './conversation.svelte'
   import MessageBubble from './MessageBubble.svelte'
+  import type { ShowEmojis } from './session.svelte'
   import { dayLabel } from './time'
 
   interface Props {
@@ -14,8 +15,9 @@
     selected: string | null
     onreply: (message: MessageView) => void
     onview: (src: string) => void
+    onemoji: ShowEmojis
   }
-  let { chat, conversation, selected, onreply, onview }: Props = $props()
+  let { chat, conversation, selected, onreply, onview, onemoji }: Props = $props()
 
   interface Row {
     message: MessageView
@@ -92,6 +94,7 @@
             selected={message.id === selected}
             onreply={() => onreply(message)}
             {onview}
+            {onemoji}
             onsize={stay}
           />
         </div>

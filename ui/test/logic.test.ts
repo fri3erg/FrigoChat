@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import type { Chat } from '../src/lib/api.ts'
 import { oldChats, silentGroups } from '../src/lib/cleanup.ts'
+import { searchEmojis, type Group } from '../src/lib/emojis.ts'
 import { mergeNewest } from '../src/lib/merge.ts'
 import { isOnlyEmoji, parse } from '../src/lib/text.ts'
 import { dayLabel, listTime } from '../src/lib/time.ts'
@@ -88,4 +90,17 @@ test('what the clean-up offers', () => {
   ]
   assert.deepEqual(oldChats(chats, now).map((c) => c.jid), ['old', 'silent', 'person', 'left'])
   assert.deepEqual(silentGroups(chats, now).map((c) => c.jid), ['silent', 'archived'])
+})
+
+test('emojis are found by name, in English and Italian', () => {
+  const groups: Group[] = JSON.parse(readFileSync(new URL('../src/lib/emojis.json', import.meta.url), 'utf8'))
+  const find = (search: string) => searchEmojis(groups, search).map((e) => e[0])
+  assert.equal(find('red heart')[0], '❤️')
+  assert.ok(find('cuore').includes('❤️'))
+  assert.ok(find('THUMB').includes('👍'))
+  assert.equal(find('pizza')[0], '🍕')
+  assert.deepEqual(find('  '), [])
+  assert.deepEqual(find('qqqq'), [])
+  const all = groups.flatMap((g) => g.emojis.map((e) => e[0]))
+  assert.equal(new Set(all).size, all.length)
 })

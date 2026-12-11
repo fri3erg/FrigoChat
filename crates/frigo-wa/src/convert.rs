@@ -509,7 +509,8 @@ fn synced_sticker(from: &wa::StickerMetadata, favorite: Option<bool>) -> Option<
         hash: BASE64_STANDARD.encode(from.file_sha256.as_ref()?),
         payload: m.encode_to_vec(),
         favorite,
-        last_used: from.last_sticker_sent_ts.unwrap_or(0),
+        // Milliseconds here, seconds everywhere else.
+        last_used: from.last_sticker_sent_ts.unwrap_or(0) / 1000,
     })
 }
 
@@ -827,7 +828,7 @@ mod tests {
             s
         };
         let mut sync = wa::HistorySync::default();
-        sync.recent_stickers.push(sticker(b"a", Some(7)));
+        sync.recent_stickers.push(sticker(b"a", Some(7_999)));
         sync.favorite_stickers.push(sticker(b"b", None));
         sync.favorite_stickers.push(wa::StickerMetadata::default());
 

@@ -48,6 +48,16 @@ pub fn put_stickers(db: &mut Connection, stickers: &[StickerSource]) -> Result<(
     Ok(tx.commit()?)
 }
 
+/// The stored sticker message, to download the file.
+pub fn sticker(db: &Connection, hash: &str) -> Result<Vec<u8>> {
+    let payload: Vec<u8> = db.query_row(
+        "SELECT payload FROM stickers WHERE hash = ?1",
+        [hash],
+        |r| r.get(0),
+    )?;
+    crypto::unprotect(&payload)
+}
+
 /// The newest message of a chat and its time, without its content.
 pub fn newest(db: &Connection, chat: &Jid) -> Result<Option<(Source, i64)>> {
     Ok(db

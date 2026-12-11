@@ -143,6 +143,39 @@ impl WhatsAppRust {
     }
 }
 
+impl WhatsAppRust {
+    /// Fetches the file of a stored message.
+    async fn download(&self, payload: &[u8], dest: &Path) -> Result<()> {
+        let message = whatsapp_rust::waproto::codec::message_decode(payload)?;
+        let media = map::downloadable(&message).context("this message has no media")?;
+        // Download beside the destination, so a half-finished file is never mistaken for the real one.
+        let mut part = dest.as_os_str().to_owned();
+        part.push(".part");
+        let part = PathBuf::from(part);
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(&part)?;
+        let done = match self
+            .client()?
+            .download_to_writer(media, file, Default::default())
+            .await
+        {
+            Ok(file) => {
+                drop(file);
+                std::fs::rename(&part, dest).map_err(Into::into)
+            }
+            Err(e) => Err(anyhow!(e)),
+        };
+        if done.is_err() {
+            let _ = std::fs::remove_file(&part);
+        }
+        done
+    }
+}
+
 #[async_trait]
 impl WaClient for WhatsAppRust {
     async fn connect(&self, events: Sender<WaEvent>) -> Result<()> {
@@ -253,7 +286,16 @@ impl WaClient for WhatsAppRust {
         self.send(chat, id, message).await
     }
 
-    async fn send_sticker(&self, chat: &Jid, id: &str, path: &Path) -> Result<()> {
+    async fn send_sticker(
+        &self,
+        chat: &Jid,
+        id: &str,
+        path: &Path,
+        quoted: Option<&str>,
+    ) -> Result<()> {
+        let context = quoted
+            .map(|id| self.quote(chat, id).map(Box::new))
+            .transpose()?;
         let bytes = tokio::fs::read(path)
             .await
             .with_context(|| format!("cannot read {}", path.display()))?;
@@ -282,6 +324,9 @@ impl WaClient for WhatsAppRust {
         sticker.file_length = image.file_length;
         sticker.mimetype = image.mimetype;
         sticker.is_animated = Some(animated);
+        if let Some(context) = context {
+            *sticker.context_info.get_or_insert_default() = *context;
+        }
         self.send(chat, id, message).await
     }
 
@@ -290,33 +335,12 @@ impl WaClient for WhatsAppRust {
             .source(&msg.chat, &msg.id)?
             .payload
             .context("this message has no media")?;
-        let message = whatsapp_rust::waproto::codec::message_decode(&payload)?;
-        let media = map::downloadable(&message).context("this message has no media")?;
-        // Download beside the destination, so a half-finished file is never mistaken for the real one.
-        let mut part = dest.as_os_str().to_owned();
-        part.push(".part");
-        let part = PathBuf::from(part);
-        let file = std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .open(&part)?;
-        let done = match self
-            .client()?
-            .download_to_writer(media, file, Default::default())
-            .await
-        {
-            Ok(file) => {
-                drop(file);
-                std::fs::rename(&part, dest).map_err(Into::into)
-            }
-            Err(e) => Err(anyhow!(e)),
-        };
-        if done.is_err() {
-            let _ = std::fs::remove_file(&part);
-        }
-        done
+        self.download(&payload, dest).await
+    }
+
+    async fn download_sticker(&self, hash: &str, dest: &Path) -> Result<()> {
+        let payload = self.with_db(|db| sources::sticker(db, hash))?;
+        self.download(&payload, dest).await
     }
 
     async fn mark_read(&self, chat: &Jid, ids: &[String]) -> Result<()> {

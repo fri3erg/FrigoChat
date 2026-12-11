@@ -8,8 +8,9 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail, ensure};
 use frigo_core::db::pictures::{self, Known};
+use frigo_core::db::stickers::{self, Sticker};
 use frigo_core::db::views::{self, MessageView};
-use frigo_core::db::{self, chats, messages};
+use frigo_core::db::{self, chats, emojis, messages};
 use frigo_core::media::outgoing;
 use frigo_core::model::{Ack, Chat, Jid, MediaRef, MediaState, Message, MessageKind};
 use frigo_core::sync::{self, ConnState, UiEvent};
@@ -373,12 +374,68 @@ impl Runtime {
         tokio::spawn(async move {
             let caption = message.text.as_deref();
             let quoted = message.quoted_id.as_deref();
-            let sent = this
-                .client
-                .send_media(&message.chat, &message.id, &kept, caption, quoted)
-                .await;
+            let (client, chat, id) = (&this.client, &message.chat, &message.id);
+            let sent = if message.kind == MessageKind::Sticker {
+                client.send_sticker(chat, id, &kept, quoted).await
+            } else {
+                client.send_media(chat, id, &kept, caption, quoted).await
+            };
             this.finish_send(&message, sent);
         });
+    }
+
+    // Stickers and emojis
+
+    pub fn stickers(&self) -> Result<Vec<Sticker>> {
+        stickers::list(&lock(&self.reader))
+    }
+
+    /// Returns the file of one of the user's stickers, fetching it if needed.
+    pub async fn sticker(&self, hash: &str) -> Result<PathBuf> {
+        let known = stickers::path(&lock(&self.reader), hash)?;
+        if let Some(path) = known.map(PathBuf::from).filter(|p| p.is_file()) {
+            return Ok(path);
+        }
+        let name = format!("{}.webp", clean(hash));
+        let path = self.media_dir.join("stickers").join(name);
+        create_parent(&path).await?;
+        let _slot = self.download_slots.acquire().await?;
+        if !path.is_file() {
+            self.client.download_sticker(hash, &path).await?;
+        }
+        stickers::set_path(&lock(&self.writer), hash, &path.to_string_lossy())?;
+        Ok(path)
+    }
+
+    /// Like [`Self::send_text`], for one of the user's stickers.
+    pub async fn send_sticker(
+        self: &Arc<Self>,
+        chat: &Jid,
+        hash: &str,
+        quoted: Option<String>,
+    ) -> Result<MessageView> {
+        let path = self.sticker(hash).await?;
+        let mut message = self.draft(chat, MessageKind::Sticker)?;
+        message.quoted_id = quoted;
+        message.media = Some(MediaRef {
+            mime: "image/webp".into(),
+            size: tokio::fs::metadata(&path).await?.len(),
+            local_path: Some(path.to_string_lossy().into_owned()),
+            state: MediaState::Ready,
+        });
+        let view = self.queue(message.clone())?;
+        self.dispatch_file(message, path);
+        stickers::used(&lock(&self.writer), hash, unix_now())?;
+        Ok(view)
+    }
+
+    /// The emojis picked last, newest first.
+    pub fn emoji_recents(&self) -> Result<Vec<String>> {
+        emojis::recents(&lock(&self.reader))
+    }
+
+    pub fn emoji_used(&self, emoji: &str) -> Result<()> {
+        emojis::used(&lock(&self.writer), emoji)
     }
 
     fn draft(&self, chat: &Jid, kind: MessageKind) -> Result<Message> {
@@ -1101,5 +1158,55 @@ mod tests {
             assert_eq!(connects(), expected + 1, "the user can always ask for it");
             task.abort();
         }
+    }
+
+    fn with_stickers(app: &App, hashes: &[&str]) {
+        for hash in hashes {
+            lock(&app.runtime.writer)
+                .execute(
+                    "INSERT INTO stickers (hash, payload, favorite) VALUES (?1, x'00', 1)",
+                    [hash],
+                )
+                .unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn sending_a_sticker_makes_it_recent() {
+        let mut app = App::new(FakeWaClient::new(vec![]));
+        with_stickers(&app, &["a/a=", "b"]);
+
+        let view = app.runtime.send_sticker(&anna(), "b", None).await.unwrap();
+        app.until_updated(&view.message.id).await;
+
+        let stored = app.message(&view.message.id);
+        assert_eq!(
+            (stored.kind, stored.status),
+            (MessageKind::Sticker, Ack::Sent)
+        );
+        let sent = app.fake.sent.lock().unwrap()[0].1.clone();
+        assert!(sent.starts_with("sticker "), "{sent}");
+        let list = app.runtime.stickers().unwrap();
+        assert_eq!(list[0].hash, "b");
+        assert!(list[0].last_used > 0 && list[1].last_used == 0);
+    }
+
+    #[tokio::test]
+    async fn a_sticker_is_downloaded_once_and_again_if_its_file_is_gone() {
+        let app = App::new(FakeWaClient::new(vec![]));
+        with_stickers(&app, &["a/a="]);
+        let downloads = || {
+            app.fake
+                .sticker_downloads
+                .load(std::sync::atomic::Ordering::SeqCst)
+        };
+
+        let path = app.runtime.sticker("a/a=").await.unwrap();
+        assert_eq!(app.runtime.sticker("a/a=").await.unwrap(), path);
+        assert_eq!(downloads(), 1);
+        std::fs::remove_file(&path).unwrap();
+        app.runtime.sticker("a/a=").await.unwrap();
+        assert_eq!(downloads(), 2);
+        assert!(app.runtime.sticker("unknown").await.is_err());
     }
 }

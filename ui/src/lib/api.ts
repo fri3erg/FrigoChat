@@ -19,6 +19,13 @@ export interface Chat {
   left: boolean
 }
 
+export interface Sticker {
+  hash: string
+  favorite: boolean
+  /** Unix seconds; 0 if never. */
+  last_used: number
+}
+
 export type MessageKind =
   | { type: 'text' | 'image' | 'video' | 'sticker' | 'audio' }
   | { type: 'document'; file_name: string }
@@ -97,5 +104,13 @@ export const setArchived = (chat: Jid, archived: boolean) => invoke<void>('set_a
 export const leaveGroup = (group: Jid) => invoke<void>('leave_group', { group })
 /** The file of a profile picture, or null if there is none or it can't be had now. */
 export const getPicture = (jid: Jid) => invoke<string | null>('get_picture', { jid })
+export const listStickers = () => invoke<Sticker[]>('list_stickers')
+/** The file of a sticker, downloading it first if needed. */
+export const getSticker = (hash: string) => invoke<string>('get_sticker', { hash })
+export const sendSticker = (chat: Jid, hash: string, quoted: string | null) =>
+  invoke<MessageView>('send_sticker', { chat, hash, quoted })
+/** The emojis picked last, newest first. */
+export const getEmojiRecents = () => invoke<string[]>('get_emoji_recents')
+export const emojiUsed = (emoji: string) => invoke<void>('emoji_used', { emoji })
 /** An empty emoji takes the reaction back. */
 export const react = (chat: Jid, id: string, emoji: string) => invoke<void>('react', { chat, id, emoji })

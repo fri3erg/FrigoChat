@@ -7,7 +7,7 @@
   import { hue } from './Avatar.svelte'
   import MediaView from './MediaView.svelte'
   import RichText from './RichText.svelte'
-  import { attempt, session } from './session.svelte'
+  import { attempt, session, type ShowEmojis } from './session.svelte'
   import { isOnlyEmoji } from './text'
   import Ticks from './Ticks.svelte'
   import { clock } from './time'
@@ -19,9 +19,10 @@
     selected: boolean
     onreply: () => void
     onview: (src: string) => void
+    onemoji: ShowEmojis
     onsize: () => void
   }
-  let { message, showName, selected, onreply, onview, onsize }: Props = $props()
+  let { message, showName, selected, onreply, onview, onemoji, onsize }: Props = $props()
 
   const kind = $derived(message.kind.type)
   const hasMedia = $derived(!!message.media && ['image', 'video', 'sticker', 'document'].includes(kind))
@@ -80,6 +81,9 @@
       {#if mine && !QUICK.includes(mine)}
         <button class="emoji chosen" aria-label="Remove your reaction" onclick={() => choose(mine)}>{mine}</button>
       {/if}
+      <button class="icon" title="More emojis" aria-label="More emojis" onclick={(e) => onemoji(e.currentTarget, choose, () => (choosing = false))}>
+        <svg viewBox="0 0 24 24" width="19" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14" /></svg>
+      </button>
       <button class="icon" aria-label="Close" onclick={() => (choosing = false)}>✕</button>
     {:else}
       <button class="icon" title="Reply (Ctrl+Space)" aria-label="Reply" onclick={onreply}>

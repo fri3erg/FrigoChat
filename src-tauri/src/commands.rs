@@ -3,6 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use frigo_core::db::stickers::Sticker;
 use frigo_core::db::views::MessageView;
 use frigo_core::media;
 use frigo_core::model::{Chat, Jid};
@@ -172,4 +173,35 @@ pub async fn set_archived(app: App<'_>, chat: Jid, archived: bool) -> Answer<()>
 #[tauri::command]
 pub async fn leave_group(app: App<'_>, group: Jid) -> Answer<()> {
     answer(app.leave_group(&group).await)
+}
+
+#[tauri::command]
+pub async fn list_stickers(app: App<'_>) -> Answer<Vec<Sticker>> {
+    answer(app.stickers())
+}
+
+#[tauri::command]
+pub async fn get_sticker(app: App<'_>, hash: String) -> Answer<String> {
+    let path = answer(app.sticker(&hash).await)?;
+    Ok(path.to_string_lossy().into_owned())
+}
+
+#[tauri::command]
+pub async fn send_sticker(
+    app: App<'_>,
+    chat: Jid,
+    hash: String,
+    quoted: Option<String>,
+) -> Answer<MessageView> {
+    answer(app.send_sticker(&chat, &hash, quoted).await)
+}
+
+#[tauri::command]
+pub async fn get_emoji_recents(app: App<'_>) -> Answer<Vec<String>> {
+    answer(app.emoji_recents())
+}
+
+#[tauri::command]
+pub async fn emoji_used(app: App<'_>, emoji: String) -> Answer<()> {
+    answer(app.emoji_used(&emoji))
 }

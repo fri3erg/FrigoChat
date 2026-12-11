@@ -20,6 +20,7 @@ pub struct FakeWaClient {
     pub connects: AtomicU32,
     /// How often a profile picture was asked for. Everybody has the picture with id "1".
     pub pictures: AtomicU32,
+    pub sticker_downloads: AtomicU32,
     ids: AtomicU32,
     pub fail_sends: bool,
     pub fail_downloads: bool,
@@ -33,6 +34,7 @@ impl FakeWaClient {
             read: Mutex::default(),
             connects: AtomicU32::new(0),
             pictures: AtomicU32::new(0),
+            sticker_downloads: AtomicU32::new(0),
             ids: AtomicU32::new(0),
             fail_sends: false,
             fail_downloads: false,
@@ -88,8 +90,22 @@ impl WaClient for FakeWaClient {
         self.record(chat, text)
     }
 
-    async fn send_sticker(&self, chat: &Jid, _id: &str, path: &Path) -> Result<()> {
-        self.record(chat, path.display().to_string())
+    async fn send_sticker(
+        &self,
+        chat: &Jid,
+        _id: &str,
+        path: &Path,
+        _quoted: Option<&str>,
+    ) -> Result<()> {
+        self.record(chat, format!("sticker {}", path.display()))
+    }
+
+    async fn download_sticker(&self, _hash: &str, dest: &Path) -> Result<()> {
+        self.sticker_downloads.fetch_add(1, Ordering::SeqCst);
+        if self.fail_downloads {
+            bail!("scripted download failure");
+        }
+        Ok(std::fs::write(dest, b"fake sticker")?)
     }
 
     async fn download_media(&self, _msg: &Message, dest: &Path) -> Result<()> {

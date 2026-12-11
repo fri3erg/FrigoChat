@@ -100,7 +100,15 @@ pub trait WaClient: Send + Sync {
         quoted: Option<&str>,
     ) -> Result<()>;
     /// `path` is a WebP file.
-    async fn send_sticker(&self, chat: &Jid, id: &str, path: &Path) -> Result<()>;
+    async fn send_sticker(
+        &self,
+        chat: &Jid,
+        id: &str,
+        path: &Path,
+        quoted: Option<&str>,
+    ) -> Result<()>;
+    /// Fetches one of the user's stickers.
+    async fn download_sticker(&self, hash: &str, dest: &Path) -> Result<()>;
     async fn download_media(&self, msg: &Message, dest: &Path) -> Result<()>;
     async fn mark_read(&self, chat: &Jid, ids: &[String]) -> Result<()>;
     /// An empty `emoji` removes the reaction.

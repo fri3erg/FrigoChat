@@ -18,19 +18,22 @@
 
 <script lang="ts">
   import { open } from '@tauri-apps/plugin-dialog'
-  import { pasteImage, sendFile, sendText } from './api'
-  import { attempt } from './session.svelte'
+  import { pasteImage, sendFile, sendSticker, sendText } from './api'
+  import { attempt, type ShowEmojis } from './session.svelte'
+  import StickerTray from './StickerTray.svelte'
 
   interface Props {
     chat: Jid
     draft: Draft
     /** A message to reply to is being picked with the keyboard. */
     picking: boolean
+    onemoji: ShowEmojis
     onsent: () => void
   }
-  let { chat, draft, picking, onsent }: Props = $props()
+  let { chat, draft, picking, onemoji, onsent }: Props = $props()
 
   let field: HTMLTextAreaElement
+  let tray = $state<StickerTray>()
   let sending = $state(false)
   const ready = $derived(!sending && (!!draft.text.trim() || draft.files.length > 0))
 
@@ -74,6 +77,21 @@
     const paths = await attempt('Could not choose files', () => open({ multiple: true }))
     from.files.push(...(paths ?? []).map(attached))
     field?.focus()
+  }
+
+  /** Puts an emoji where the cursor is. */
+  function insert(emoji: string) {
+    field.setRangeText(emoji, field.selectionStart, field.selectionEnd, 'end')
+    draft.text = field.value
+  }
+
+  async function stick(hash: string) {
+    const [to, from] = [chat, draft]
+    const quote = from.quote
+    from.quote = null
+    const sent = await attempt('Could not send the sticker', () => sendSticker(to, hash, quote?.id ?? null))
+    if (sent) onsent()
+    else from.quote ??= quote
   }
 
   function paste(e: ClipboardEvent) {
@@ -137,6 +155,23 @@
         <path d="m20 11.5-8 8a5 5 0 0 1-7-7l8.5-8.5a3.3 3.3 0 0 1 4.7 4.7L9.8 17a1.7 1.7 0 0 1-2.4-2.4l7.6-7.6" />
       </svg>
     </button>
+    <button
+      type="button"
+      class="icon"
+      title="Emojis"
+      aria-label="Emojis"
+      onclick={(e) => onemoji(e.currentTarget, insert, () => field?.focus())}
+    >
+      <svg viewBox="0 0 24 24" width="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+        <circle cx="12" cy="12" r="8.5" />
+        <path d="M8.5 14c1.7 2.5 5.3 2.5 7 0M9.3 9.5v.1M14.7 9.5v.1" />
+      </svg>
+    </button>
+    <button type="button" class="icon" title="Stickers" aria-label="Stickers" onclick={(e) => tray?.show(e.currentTarget)}>
+      <svg viewBox="0 0 24 24" width="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M20 13V7.5A3.5 3.5 0 0 0 16.5 4h-9A3.5 3.5 0 0 0 4 7.5v9A3.5 3.5 0 0 0 7.5 20H13zM20 13h-3.5a3.5 3.5 0 0 0-3.5 3.5V20" />
+      </svg>
+    </button>
     <textarea
       bind:this={field}
       bind:value={draft.text}
@@ -151,6 +186,8 @@
     </button>
   </div>
 </form>
+
+<StickerTray bind:this={tray} onpick={stick} />
 
 <style>
   form {

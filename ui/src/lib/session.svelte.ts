@@ -15,6 +15,9 @@ export const session = $state({
   },
 })
 
+/** Opens the emoji picker at a button. */
+export type ShowEmojis = (button: HTMLElement, pick: (emoji: string) => void, onclose?: () => void) => void
+
 /** Runs something the user asked for, and says so when it fails. */
 export async function attempt<T>(failure: string, action: () => Promise<T>): Promise<T | undefined> {
   try {

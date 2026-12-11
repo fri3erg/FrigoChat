@@ -1,8 +1,10 @@
 pub mod chats;
 pub mod contacts;
+pub mod emojis;
 pub mod kv;
 pub mod messages;
 pub mod pictures;
+pub mod stickers;
 pub mod views;
 
 use std::path::Path;
@@ -16,6 +18,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("schema.sql"),
     include_str!("v2_sync.sql"),
     include_str!("v3_chats.sql"),
+    include_str!("v4_stickers.sql"),
 ];
 
 /// Opens the database, creating or upgrading the schema as needed.

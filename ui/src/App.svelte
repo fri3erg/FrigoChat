@@ -7,6 +7,8 @@
   import { Conversation } from './lib/conversation.svelte'
   import ConversationView from './lib/ConversationView.svelte'
   import QrScreen from './lib/QrScreen.svelte'
+  import EmojiPicker from './lib/EmojiPicker.svelte'
+  import { plain } from './lib/emojis'
   import { loadPicture } from './lib/pictures.svelte'
   import { attempt, session } from './lib/session.svelte'
 
@@ -27,6 +29,7 @@
   let list = $state<ChatList>()
   let view = $state<ConversationView>()
   let composer = $state<Composer>()
+  let emojis = $state<EmojiPicker>()
 
   const shown = $derived.by(() => {
     const wanted = plain(filter).trim()
@@ -41,11 +44,6 @@
   const offline = $derived(status?.type === 'connection' && status.data.state === 'disconnected' ? status.data : null)
   /** Nothing more arrives until the user does something. */
   const stopped = $derived(status?.type === 'qr' || status?.type === 'logged_out' || (!!offline && !offline.retry))
-
-  /** Without accents and capitals, so "jose" finds "José". */
-  function plain(text: string) {
-    return text.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase()
-  }
 
   // While chats are copied from the phone, changes come much faster than anyone can read.
   let listing = false
@@ -220,11 +218,12 @@
             selected={picked}
             onreply={quote}
             onview={(src) => (photo = src)}
+            onemoji={(button, pick, onclose) => emojis?.show(button, pick, { once: true, onclose })}
           />
           {#if chat.left}
             <p class="gone">You are no longer in this group.</p>
           {:else}
-            <Composer bind:this={composer} chat={chat.jid} {draft} picking={!!picked} onsent={() => view?.toBottom()} />
+            <Composer bind:this={composer} chat={chat.jid} {draft} picking={!!picked} onemoji={(button, pick, onclose) => emojis?.show(button, pick, { onclose })} onsent={() => view?.toBottom()} />
           {/if}
         {/key}
         {#if dropping}<div class="drop">Drop files to attach them</div>{/if}
@@ -234,6 +233,8 @@
     </main>
   </div>
 {/if}
+
+<EmojiPicker bind:this={emojis} />
 
 {#if photo}
   <div class="photo" role="dialog" aria-label="Photo">
