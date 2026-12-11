@@ -25,7 +25,9 @@ pub fn put_all(db: &mut Connection, sources: &[Source]) -> Result<()> {
             "INSERT INTO message_source (chat, id, raw_chat, raw_sender, from_me, payload)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6)
              ON CONFLICT (chat, id) DO UPDATE SET payload = excluded.payload
-                 WHERE payload IS NULL AND from_me = excluded.from_me AND ?7",
+                 WHERE payload IS NULL AND from_me = excluded.from_me AND ?7
+                     AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.chat = excluded.chat
+                         AND m.id = excluded.id AND json_extract(m.kind, '$.type') = 'deleted')",
         )?;
         for s in sources {
             let payload = s.payload.as_deref().map(crypto::protect).transpose()?;
@@ -356,6 +358,23 @@ mod tests {
         put("unreadable", true, None);
         assert_eq!(put("unreadable", false, Some(b"theirs")), None);
         assert_eq!(put("unreadable", true, Some(b"mine")).unwrap(), b"mine");
+    }
+
+    #[test]
+    fn a_deleted_message_stays_empty_when_it_arrives_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = frigo_core::db::open(&dir.path().join("t.db")).unwrap();
+        let photo = source("a", "1", "a", false, Some(b"key"));
+        put_all(&mut db, std::slice::from_ref(&photo)).unwrap();
+        db.execute_batch(
+            r#"INSERT INTO messages (chat, id, sender, from_me, ts, kind, status)
+               VALUES ('a', '1', 'a', 0, 5, '{"type":"deleted"}', 2);
+               UPDATE message_source SET payload = NULL;"#,
+        )
+        .unwrap();
+        put_all(&mut db, &[photo]).unwrap();
+        let chat = Jid("a".into());
+        assert_eq!(get(&db, &chat, "1").unwrap().unwrap().payload, None);
     }
 
     #[test]

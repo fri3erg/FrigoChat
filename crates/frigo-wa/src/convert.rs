@@ -65,7 +65,6 @@ pub struct Converter {
 }
 
 struct Ringing {
-    chat: Jid,
     from: Jid,
     video: bool,
     ts: i64,
@@ -326,24 +325,13 @@ impl Converter {
     pub fn call(&mut self, call: &IncomingCall) -> Option<WaEvent> {
         match &call.action {
             CallAction::Offer {
-                call_id,
-                caller_pn,
-                is_video,
-                group_jid,
-                ..
+                call_id, is_video, ..
             } => {
-                // Who calls is said by the server in `call.from`; the caller writes the rest.
-                if let Some(phone) = caller_pn
-                    && !self.phone_of_lid.contains_key(call.from.user.as_str())
-                {
-                    self.learn_pair(&call.from, phone);
-                }
+                // Who calls is said by the server in `call.from`; the caller writes the rest, so even a
+                // group call goes to the chat with the caller.
                 let from = self.jid(&call.from);
                 if Some(&from) != self.me.as_ref() {
-                    let chat = group_jid.as_ref().filter(|group| group.is_group());
-                    let chat = chat.map(|group| self.jid(group));
                     let ringing = Ringing {
-                        chat: chat.unwrap_or_else(|| from.clone()),
                         from,
                         video: *is_video,
                         ts: call.timestamp.map_or_else(unix_now, |t| t.as_secs()),
@@ -371,7 +359,6 @@ impl Converter {
         let from = self.jid(&call.from);
         let video = (self.ringing.remove(&call.call_id)).is_some_and(|r| r.video);
         let call_ended = Ringing {
-            chat: from.clone(),
             from,
             video,
             ts: call.timestamp.as_secs(),
@@ -549,7 +536,7 @@ impl Converter {
 fn missed(id: &str, call: Ringing) -> WaEvent {
     WaEvent::Message(Message {
         id: id.into(),
-        chat: call.chat,
+        chat: call.from.clone(),
         sender: call.from,
         from_me: false,
         ts: call.ts,
@@ -1121,11 +1108,6 @@ mod tests {
             }
             assert_eq!(c.call(&end("C", None)), None, "only once");
         }
-        c.call(&offer("G", "100200300@lid", Some("7@g.us")));
-        let Some(WaEvent::Message(m)) = c.call(&end("G", None)) else {
-            panic!()
-        };
-        assert_eq!((m.chat, m.sender), (app("7@g.us"), app(PHONE)));
         let mut mine = offer("MINE", "399@s.whatsapp.net", None);
         mine.from = lib("399@s.whatsapp.net");
         c.call(&mine);
@@ -1203,10 +1185,16 @@ mod tests {
         };
         assert_eq!((m.chat, m.sender), (app(PHONE), app(PHONE)));
 
-        let mut lying = offer("D", "100200300@lid", Some("399@s.whatsapp.net"));
+        let mut lying = offer("D", "100200300@lid", Some("7@g.us"));
         if let CallAction::Offer { caller_pn, .. } = &mut lying.action {
             *caller_pn = Some(lib("399@s.whatsapp.net"));
         }
+        c.call(&lying);
+        // Nor does a caller nobody knows yet get to say which number is theirs.
+        let mut unknown = lying.clone();
+        unknown.from = lib("777@lid");
+        c.call(&unknown);
+        assert_eq!(c.jid(&lib("777@lid")), app("777@lid"));
         c.call(&lying);
         let Some(WaEvent::Message(m)) = c.call(&end("D", None)) else {
             panic!()
