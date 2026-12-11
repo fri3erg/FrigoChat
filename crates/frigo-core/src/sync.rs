@@ -891,7 +891,16 @@ mod tests {
         assert_eq!(db.chat(ANNA).last_preview, "at 6");
         assert!(db.apply(edit(ANNA, "at 6")).is_empty(), "the same again");
 
+        let keys = "SELECT count(payload) FROM message_source";
+        db.conn
+            .execute(
+                "INSERT INTO message_source VALUES (?1, '1', ?1, ?1, 0, x'00')",
+                [ANNA],
+            )
+            .unwrap();
         db.apply(delete(ANNA));
+        let left: i64 = db.conn.query_row(keys, [], |r| r.get(0)).unwrap();
+        assert_eq!(left, 0, "its file can't be downloaded again");
         let deleted = db.message(ANNA, "1");
         assert_eq!((deleted.kind, deleted.text), (MessageKind::Deleted, None));
         db.apply(edit(ANNA, "back"));

@@ -139,6 +139,11 @@ pub fn delete(conn: &Connection, chat: &Jid, id: &str, by: &Jid) -> Result<bool>
             "DELETE FROM reactions WHERE chat = ?1 AND id = ?2",
             (&chat.0, id),
         )?;
+        // It holds the key to download the file again.
+        conn.execute(
+            "UPDATE message_source SET payload = NULL WHERE chat = ?1 AND id = ?2",
+            (&chat.0, id),
+        )?;
     }
     Ok(changed > 0)
 }

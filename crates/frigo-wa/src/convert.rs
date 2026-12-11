@@ -327,18 +327,21 @@ impl Converter {
         match &call.action {
             CallAction::Offer {
                 call_id,
-                call_creator,
                 caller_pn,
                 is_video,
                 group_jid,
                 ..
             } => {
-                if let Some(phone) = caller_pn {
-                    self.learn_pair(call_creator, phone);
+                // Who calls is said by the server in `call.from`; the caller writes the rest.
+                if let Some(phone) = caller_pn
+                    && !self.phone_of_lid.contains_key(call.from.user.as_str())
+                {
+                    self.learn_pair(&call.from, phone);
                 }
-                let from = self.jid(call_creator);
+                let from = self.jid(&call.from);
                 if Some(&from) != self.me.as_ref() {
-                    let chat = group_jid.as_ref().map(|group| self.jid(group));
+                    let chat = group_jid.as_ref().filter(|group| group.is_group());
+                    let chat = chat.map(|group| self.jid(group));
                     let ringing = Ringing {
                         chat: chat.unwrap_or_else(|| from.clone()),
                         from,
@@ -1123,7 +1126,9 @@ mod tests {
             panic!()
         };
         assert_eq!((m.chat, m.sender), (app("7@g.us"), app(PHONE)));
-        c.call(&offer("MINE", "399@s.whatsapp.net", None));
+        let mut mine = offer("MINE", "399@s.whatsapp.net", None);
+        mine.from = lib("399@s.whatsapp.net");
+        c.call(&mine);
         assert_eq!(c.call(&end("MINE", None)), None);
     }
 
@@ -1185,5 +1190,27 @@ mod tests {
         assert!(c.includes_me(&member("555@lid")));
         assert!(c.includes_me(&member("399@s.whatsapp.net")));
         assert!(!c.includes_me(&member("556@lid")));
+    }
+
+    #[test]
+    fn a_caller_cannot_pass_for_somebody_else() {
+        let mut c = Converter::default();
+        c.learn("100200300", "393331112222");
+        // The server says who calls; the rest of the offer is written by the caller.
+        c.call(&offer("C", "555@lid", None));
+        let Some(WaEvent::Message(m)) = c.call(&end("C", None)) else {
+            panic!()
+        };
+        assert_eq!((m.chat, m.sender), (app(PHONE), app(PHONE)));
+
+        let mut lying = offer("D", "100200300@lid", Some("399@s.whatsapp.net"));
+        if let CallAction::Offer { caller_pn, .. } = &mut lying.action {
+            *caller_pn = Some(lib("399@s.whatsapp.net"));
+        }
+        c.call(&lying);
+        let Some(WaEvent::Message(m)) = c.call(&end("D", None)) else {
+            panic!()
+        };
+        assert_eq!((m.chat, m.sender), (app(PHONE), app(PHONE)));
     }
 }
