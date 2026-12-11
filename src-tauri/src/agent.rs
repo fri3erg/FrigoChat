@@ -146,9 +146,11 @@ fn start_app() -> Result<()> {
         Command::new("explorer.exe").arg(app).spawn()?;
         return Ok(());
     }
+    let folder = app.parent().context("the app has no folder")?;
     let start = |flags| {
         Command::new(&app)
             .arg(desktop::HIDDEN)
+            .current_dir(folder)
             // The assistant must not wait for the app, nor hear it.
             .stdin(Stdio::null())
             .stdout(Stdio::null())

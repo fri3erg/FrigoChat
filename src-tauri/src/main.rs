@@ -82,6 +82,7 @@ fn main() {
             commands::leave_group,
             commands::answer_desk,
             commands::get_assistant,
+            commands::get_links,
             commands::set_assistant,
             commands::add_to_claude,
             commands::get_activity,

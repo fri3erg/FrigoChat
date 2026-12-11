@@ -169,8 +169,12 @@ pub fn in_a_package() -> bool {
 /// What the program says, or its complaint.
 fn run(program: &Path, args: &[&str]) -> Result<String> {
     use std::os::windows::process::CommandExt;
+    // Not in the folder this program was started in: Claude Code obeys the settings of the folder it runs in.
+    let here = std::env::current_exe()?;
+    let here = here.parent().context("this program has no folder")?;
     let done = Command::new(program)
         .args(args)
+        .current_dir(here)
         .creation_flags(CREATE_NO_WINDOW)
         .output()?;
     let said = String::from_utf8_lossy(&done.stdout).into_owned();
@@ -185,6 +189,13 @@ fn run(program: &Path, args: &[&str]) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn programs_run_in_the_folder_of_this_one() {
+        let said = run(Path::new("cmd"), &["/C", "cd"]).unwrap();
+        let here = std::env::current_exe().unwrap();
+        assert_eq!(Path::new(said.trim()), here.parent().unwrap());
+    }
 
     #[test]
     fn the_server_is_added_and_the_rest_kept() {

@@ -104,6 +104,9 @@ export interface Assistant {
   enabled: boolean
   /** Whether the user is asked before each send. */
   ask: boolean
+}
+/** Whether the Claude programs know the tools. */
+export interface Links {
   code: Link
   desktop: Link
 }
@@ -117,6 +120,8 @@ export interface Activity {
   result: string
 }
 export const getAssistant = () => invoke<Assistant>('get_assistant')
+/** Takes a few seconds. */
+export const getLinks = () => invoke<Links>('get_links')
 export const setAssistant = (enabled: boolean, ask: boolean) => invoke<void>('set_assistant', { enabled, ask })
 export const addToClaude = (target: 'code' | 'desktop') => invoke<void>('add_to_claude', { target })
 export const getActivity = (limit: number) => invoke<Activity[]>('get_activity', { limit })

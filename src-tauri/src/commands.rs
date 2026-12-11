@@ -256,29 +256,29 @@ pub fn answer_desk(window: State<'_, Arc<Window>>, id: u64, yes: bool) {
     window.answer(id, yes);
 }
 
+#[tauri::command]
+pub async fn get_assistant(agent: State<'_, Arc<Agent>>) -> Answer<Settings> {
+    answer(agent.settings())
+}
+
 #[derive(Serialize)]
-pub struct Assistant {
-    enabled: bool,
-    ask: bool,
+pub struct Links {
     code: Link,
     desktop: Link,
 }
 
+/// Whether the Claude programs know the tools. Takes a few seconds.
 #[tauri::command]
-pub async fn get_assistant(agent: State<'_, Arc<Agent>>) -> Answer<Assistant> {
-    let settings = answer(agent.settings())?;
+pub async fn get_links() -> Answer<Links> {
     let links = tauri::async_runtime::spawn_blocking(|| {
         let app = std::env::current_exe()?;
         let state = |target| connect::state(target, &app);
-        anyhow::Ok((state(Target::Code), state(Target::Desktop)))
+        anyhow::Ok(Links {
+            code: state(Target::Code),
+            desktop: state(Target::Desktop),
+        })
     });
-    let (code, desktop) = answer(links.await.map_err(Into::into).flatten())?;
-    Ok(Assistant {
-        enabled: settings.enabled,
-        ask: settings.ask,
-        code,
-        desktop,
-    })
+    answer(links.await.map_err(Into::into).flatten())
 }
 
 #[tauri::command]

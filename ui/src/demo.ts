@@ -131,7 +131,8 @@ mockIPC(
       case 'set_archived': return change(args.chat, { archived: args.archived, pinned: false })
       case 'set_muted': return change(args.chat, { muted: args.until !== 0 })
       case 'get_gallery': return (store[args.chat] ?? []).filter((m) => (args.gallery === 'files' ? ['document'] : ['image', 'video']).includes(m.kind.type)).reverse()
-      case 'get_assistant': return { ...assistant }
+      case 'get_assistant': return { enabled: assistant.enabled, ask: assistant.ask }
+      case 'get_links': return { code: assistant.code, desktop: assistant.desktop }
       case 'set_assistant': return void Object.assign(assistant, args)
       case 'add_to_claude': {
         if (args.target === 'desktop') throw 'Close Claude Desktop first (also in the tray), then try again.'

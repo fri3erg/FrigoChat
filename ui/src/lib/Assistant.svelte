@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { addToClaude, getActivity, getAssistant, setAssistant, type Activity, type Assistant } from './api'
+  import { addToClaude, getActivity, getAssistant, getLinks, setAssistant, type Activity, type Assistant, type Links } from './api'
   import { attempt } from './session.svelte'
   import { listTime } from './time'
 
@@ -10,6 +10,8 @@
 
   let box = $state<HTMLDialogElement>()
   let now = $state.raw<Assistant | null>(null)
+  let saving = $state(false)
+  let links = $state.raw<Links | null>(null)
   let activity = $state.raw<Activity[]>([])
   let adding = $state<string | null>(null)
   /** What adding led to, by program. */
@@ -17,8 +19,10 @@
 
   export function show() {
     notes = {}
+    links = null
     box?.showModal()
     refresh()
+    refreshLinks()
   }
 
   async function refresh() {
@@ -28,10 +32,16 @@
   }
 
   async function set(change: Partial<Assistant>) {
-    if (!now) return
+    if (!now || saving) return
     const { enabled, ask } = { ...now, ...change }
+    saving = true
     await attempt('Could not change the settings', () => setAssistant(enabled, ask))
     await refresh()
+    saving = false
+  }
+
+  async function refreshLinks() {
+    links = (await attempt('Could not look at the Claude programs', getLinks)) ?? links
   }
 
   async function add(target: 'code' | 'desktop', after: string) {
@@ -43,7 +53,7 @@
       notes[target] = `${e}`
     }
     adding = null
-    await refresh()
+    await refreshLinks()
   }
 
   const ACTIONS: Record<string, string> = {
@@ -64,14 +74,14 @@
   <h2 id="assistant">Assistant</h2>
   {#if now}
     <label class="switch">
-      <input type="checkbox" role="switch" checked={now.enabled} onchange={(e) => set({ enabled: e.currentTarget.checked })} />
+      <input type="checkbox" role="switch" checked={now.enabled} disabled={saving} onchange={(e) => set({ enabled: e.currentTarget.checked })} />
       <span>Let Claude use FrigoChat</span>
     </label>
     <p>
       Ask Claude on this PC to find, read, draft and send. What Claude reads goes to Anthropic, like anything you tell it.
     </p>
     <label class="switch">
-      <input type="checkbox" role="switch" checked={now.ask} disabled={!now.enabled} onchange={(e) => set({ ask: e.currentTarget.checked })} />
+      <input type="checkbox" role="switch" checked={now.ask} disabled={!now.enabled || saving} onchange={(e) => set({ ask: e.currentTarget.checked })} />
       <span>Ask me before each send</span>
     </label>
 
@@ -79,9 +89,11 @@
     {#each PROGRAMS as { target, name, after }}
       <div class="program">
         <span>{name}</span>
-        {#if now[target] === 'added'}
+        {#if !links}
+          <em>Looking…</em>
+        {:else if links[target] === 'added'}
           <em>Added</em>
-        {:else if now[target] === 'not_installed'}
+        {:else if links[target] === 'not_installed'}
           <em>Not installed</em>
         {:else}
           <button class="add" disabled={!!adding} onclick={() => add(target, after)}>{adding === target ? 'Adding…' : 'Add'}</button>
