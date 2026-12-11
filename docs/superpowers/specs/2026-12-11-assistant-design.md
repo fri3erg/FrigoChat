@@ -77,7 +77,8 @@ Rejected earlier: the Claude API (per-use billing).
         └──────────────────────── frigo.exe mcp ◄──────┘
 ```
 
-- `frigo.exe` is a small program from the same code. `frigo mcp` offers tools to Claude (an MCP server over standard
+- `frigo mcp` is the installed app itself, started as `frigochat.exe mcp` (decided in the plan for step 1: nothing extra
+  to install or update). It offers tools to Claude (an MCP server over standard
   input and output) and passes each call to the running app through a named pipe that only this Windows user can open.
   If the app is not running, the tools say so.
 - **The app decides, not Claude.** Every limit below is checked in the app for each call. The text given to Claude
