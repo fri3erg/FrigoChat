@@ -12,11 +12,16 @@ it to look at things, and let it keep a to-do list. They reach it in two ways: f
 own WhatsApp chat ("Me (notes to self)"), also when away from the PC. It answers in that chat, so a conversation is
 possible there.
 
+The two are used differently. Sending things to people is mostly asked in Claude Code (VS Code) or Claude Desktop. The
+own chat is mostly for the calendar, email, and small changes.
+
 ## Goals
 
 - In the own chat, a message that starts with `@claude` is done right away. One without it becomes a to-do.
 - The assistant can send text and files to anybody, when the user tells it to.
 - The assistant can search and read chats the user asks about.
+- From the own chat it can work with the user's calendar and email, and change small things in FrigoChat: mute, pin,
+  archive, to-dos.
 - Everything runs on the user's Claude subscription, never on an API key.
 - The to-do list keeps itself: an automatic check every hour reads the own chat, and only that one. The user forwards
   there whatever else should become a to-do.
@@ -34,7 +39,7 @@ possible there.
 It has failed, even if it works, when:
 
 - somebody else can give it orders, or a message from somebody else makes it send or reveal something;
-- something goes to another person that the user did not ask for or did not see;
+- something goes to another person that the user did not ask for;
 - the account gets banned for automated sending;
 - it costs money beyond the subscription.
 
@@ -88,8 +93,8 @@ The app knows three kinds of caller, and gives each one its own rights:
 
 **The click at the PC.** Before anything goes to another person, FrigoChat shows a small window with the recipient, the
 text or file, and the buttons Send and Don't send. Claude Code's own question is not enough: in some modes it doesn't
-ask, and any program of this Windows user could call `frigo mcp`. Reading adds no new exposure, because such a program
-could already read the app's database.
+ask, and any program of this Windows user could call `frigo mcp`. A setting turns the window off; it is on at first.
+Reading adds no new exposure, because such a program could already read the app's database.
 
 A token that is missing where one is expected, wrong or expired gives no rights at all. It never counts as "at the PC".
 
@@ -97,8 +102,9 @@ A token that is missing where one is expected, wrong or expired gives no rights 
 
 `find_chats`, `read_chat` (recent messages, or around a message), `search_messages`, `list_files` (names in the allowed
 folders), `send_text`, `send_file` (a file from an allowed folder, or the photo or file of a message), `draft` (puts
-text in the message box of a chat, for the user to send; only at the PC, and only if the box is empty), `reply` (writes in the own chat; requests only). Step 3 adds
-the to-do tools of the contract. Chats and messages are named by short references that the app hands out, so Claude never
+text in the message box of a chat, for the user to send; only at the PC, and only if the box is empty), `reply` (writes
+in the own chat; requests only), `change_chat` (mute, pin, archive, and back). Step 3 adds the to-do tools of the
+contract. Leaving groups and unlinking are not offered: they can't be undone. Chats and messages are named by short references that the app hands out, so Claude never
 handles phone numbers unless asked. A send reports back only once WhatsApp has confirmed it, and tells "failed" from
 "not confirmed".
 
@@ -111,12 +117,10 @@ Me (notes to self)
   🤖     Two Marcos: Rossi or Bianchi?
   You:   Rossi
   🤖     Sent "Gala shifts.pdf" to Marco Rossi.
-  You:   @claude tell Marco Rossi: on my way
-  🤖     Sent to Marco Rossi: "on my way"
   You:   @claude tell Anna I'm late but nicely
-  🤖     To Anna: "Hi Anna, I'm running a bit late, sorry! See you soon." Send it?
-  You:   ok
-  🤖     Sent.
+  🤖     Sent to Anna: "Hi Anna, I'm running a bit late, sorry! See you soon."
+  You:   @claude move the dentist to Friday at 10
+  🤖     Moved "Dentist" from Thursday 16:00 to Friday 10:00.
 ```
 
 - **Start.** The message starts with `@claude`, in any capitals. A reply to one of the assistant's messages counts too.
@@ -145,19 +149,18 @@ Me (notes to self)
 
 ### Sending to other people from a request
 
-The app sends at once only when one message of the user, in this conversation, says both what and to whom:
+The user's words don't have to be exact: Claude may write the text and find the file. What the app checks is **who it
+goes to**. It sends at once when the user, in this conversation, named one person of their address book and only one
+fits. An answer such as "Rossi" to a question of the assistant counts. Afterwards the app itself writes in the own chat
+what went to whom, word for word.
 
-- **Text:** exactly what follows a colon or stands in quotes, as in `tell Marco Rossi: on my way`. Nothing added,
-  shortened or translated.
-- **File:** the words of that message match one single file in the allowed folders, or the user replied to a message
-  with a photo or file. The app takes the words from the message itself, not from Claude.
-- **Recipient:** that message names one person of the user's address book, and only one fits. Groups and names that
-  people chose for themselves (`~`) are always confirmed first.
+The app asks first, showing exactly what would go to whom, when:
 
-An answer to a question of the assistant ("Rossi") counts as part of the message it clears up.
+- the user didn't name the recipient, or more than one chat fits;
+- the recipient is a group, or somebody whose name is not saved (`~`);
+- more than one file fits the request.
 
-In every other case the app keeps the message and itself writes what would go to whom, in the own chat. It goes out only
-after the user confirms: `ok`, `yes`, `sì`, `si`, `va bene`, `send`, `manda`, `invia`, or 👍.
+It goes out only after the user confirms: `ok`, `yes`, `sì`, `si`, `va bene`, `send`, `manda`, `invia`, or 👍.
 
 - A confirmation counts only as the very next message after the app's question, as a reply to it, or as a 👍 on it;
   from a device that counts; within 15 minutes.
@@ -165,15 +168,28 @@ after the user confirms: `ok`, `yes`, `sì`, `si`, `va bene`, `send`, `manda`, `
 - Several messages for one request are shown together and confirmed together.
 - Any other answer goes to Claude, and what was kept is dropped.
 
-So text in somebody else's message can't make the assistant send anything the user hasn't seen.
+So text in somebody else's message can't make the assistant write to anybody the user did not name. It could still
+influence what Claude writes to the person they did name; the user accepts that for not being asked each time.
+
+### Calendar and email from a request
+
+Through the connectors of the user's Claude account. Checked on 2026-12-11: a Claude started this way reaches Google
+Calendar with nothing to set up; Gmail is not connected yet, so the user has to add it to their Claude account once.
+
+- Without asking: search and read; add, move and change events that only concern the user; write email drafts.
+- The app asks first, as above: sending an email, deleting anything, inviting or answering other people.
+- Everything else of those connectors is refused, and other connectors are not available.
+- The app decides here too: Claude Code can ask a tool of `frigo mcp` before each call of a connector. The plan for this
+  step starts by proving that with the installed version. If it can't be done, only reading, own events and drafts are
+  allowed.
 
 Limits against bans, for requests and at the PC together: at most 5 chats per request (a group is one), 30 sends a day to
 other people, at least 3 seconds apart, one at a time.
 
 ### How Claude is started
 
-`claude -p` in an empty folder of the app, with only the `frigo` tools: no built-in tools, no user or project settings,
-no other connectors. `ANTHROPIC_API_KEY` and similar variables are removed, so it can only use the subscription. The
+`claude -p` in an empty folder of the app, with only the `frigo` tools and, for requests, the calendar and email
+connectors: no built-in tools, no user or project settings. `ANTHROPIC_API_KEY` and similar variables are removed, so it can only use the subscription. The
 request and its context go through standard input, never on the command line. The model can be chosen in the settings:
 Sonnet at first for requests, Haiku for the check.
 
@@ -183,6 +199,8 @@ A new "Assistant" entry in the ⋮ menu:
 
 - on or off (off until the user turns it on; off means no request, no check and no tools);
 - folders it may send files from (none at first; subfolders included, hidden files never);
+- whether to ask before Claude at the PC sends something (yes at first);
+- a button that adds the tools to Claude Code and Claude Desktop, if installed;
 - the models, and how often the to-do check runs (every hour at first; every two hours or never);
 - **Activity:** what was read (which chat, how many messages), sent, kept or refused, and when. No message text.
 
@@ -208,12 +226,10 @@ panel. Changes from there:
 
 Each is useful alone and gets its own plan:
 
-1. **Claude at the PC:** `frigo.exe`, the pipe, the tools, the log, the settings for on/off and folders.
-2. **`@claude` in the own chat.**
+1. **Claude at the PC:** `frigo.exe`, the pipe, the tools, the window that asks, the log, the settings. Works in Claude
+   Code and Claude Desktop.
+2. **`@claude` in the own chat**, with the calendar, and email once Gmail is connected.
 3. **To-do list and the check.**
-4. **Calendar and email.** Needs its own design: the connectors of the Claude account talk to Claude directly, so the app
-   can't confirm anything that goes through them. Until then, requests can't use them.
-
 ## What the app must learn first
 
 - Keep the sending device and the forwarded mark of messages, and the device of reactions and edits. Today all of them
@@ -229,7 +245,10 @@ Each is useful alone and gets its own plan:
 - The assistant may write back in the own chat and have a conversation there.
 - It may write in all chats when told to.
 - The to-do check runs by itself every hour or two and follows only the own chat; the user forwards the rest there.
-- From the own chat it gets only what it needs, not the whole PC.
+- From the own chat it gets only what it needs, not the whole PC: chats, files to send, calendar, email, to-dos and
+  small changes in FrigoChat.
+- Sending doesn't need the user's exact words.
+- Sending things to people is mostly asked in Claude Code or Claude Desktop.
 - FrigoChat starts Claude (approach 1), on the subscription, with some older messages as context.
 
 ## Claude's calls (the user can override)
@@ -237,7 +256,8 @@ Each is useful alone and gets its own plan:
 - The tag is `@claude`; answers start with `🤖`.
 - Only the phone and this PC can give orders.
 - When it asks before sending, and how the user confirms.
-- No git commits in the to-do list; calendar and email later, with their own design.
+- No git commits in the to-do list; and what it may do with the
+  calendar and email without asking.
 - 20 messages of context; 15 minutes for answers; 5 minutes per request; the sending limits.
 - Files only from chosen folders.
 - FrigoChat runs the hourly check instead of a scheduled task.
