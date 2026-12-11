@@ -1,6 +1,6 @@
 # FrigoChat assistant: design
 
-Date: 2026-12-11. Extends the [client design](2026-12-09-frigochat-design.md) and includes its phase 2 (the to-do
+Date: 2026-12-11, approved by the user the same day. Extends the [client design](2026-12-09-frigochat-design.md) and includes its phase 2 (the to-do
 "secretary"). The shapes of that part are in [frigo-cli-contract](2026-12-10-frigo-cli-contract.md). Where this document
 says something else, it wins: there is no list of allowed chats, no scheduled task, no git scan, and sending when the
 user asks for it is no longer ruled out.
@@ -25,6 +25,8 @@ own chat is mostly for the calendar, email, and small changes.
 - Everything runs on the user's Claude subscription, never on an API key.
 - The to-do list keeps itself: an automatic check every hour reads the own chat, and only that one. The user forwards
   there whatever else should become a to-do.
+- Attachments work everywhere text does: one or several files, with a caption, sent or drafted. They are a big part of
+  what the user wants.
 
 ## Non-goals
 
@@ -87,14 +89,16 @@ The app knows three kinds of caller, and gives each one its own rights:
 
 | Caller | How the app knows | Reads | Sends |
 |---|---|---|---|
-| **At the PC**: Claude Code used by the user | `frigo mcp` without a token | any chat | any chat and file, after a click in FrigoChat (see below) |
+| **At the PC**: Claude Code used by the user | `frigo mcp` without a token | any chat | any chat and any file, drafted or sent (see below) |
 | **Request**: started by `@claude` | a one-time token, valid only while that request runs | any chat | own chat freely; others by the rules below |
 | **Check**: the automatic to-do check | a one-time token of its own | only the own chat | nothing to anybody; its result goes to the to-do list |
 
-**The click at the PC.** Before anything goes to another person, FrigoChat shows a small window with the recipient, the
-text or file, and the buttons Send and Don't send. Claude Code's own question is not enough: in some modes it doesn't
-ask, and any program of this Windows user could call `frigo mcp`. A setting turns the window off; it is on at first.
-Reading adds no new exposure, because such a program could already read the app's database.
+**Draft or send, at the PC.** The user chooses with their words. "Draft" puts the text and the files in the message box
+of that chat in FrigoChat, where the user checks them and presses Enter. "Send" sends at once. When it isn't clear which
+one they want, Claude drafts. A setting adds a window that asks before each send; it is off at first, because the user
+wants sends to go straight out and has drafts for checking. Any program of this Windows user could call `frigo mcp`;
+the limits below and the activity log also hold for it. Reading adds no new exposure, because such a program could
+already read the app's database.
 
 A token that is missing where one is expected, wrong or expired gives no rights at all. It never counts as "at the PC".
 
@@ -102,7 +106,7 @@ A token that is missing where one is expected, wrong or expired gives no rights 
 
 `find_chats`, `read_chat` (recent messages, or around a message), `search_messages`, `list_files` (names in the allowed
 folders), `send_text`, `send_file` (a file from an allowed folder, or the photo or file of a message), `draft` (puts
-text in the message box of a chat, for the user to send; only at the PC, and only if the box is empty), `reply` (writes
+text and files in the message box of a chat, for the user to send; only at the PC, and only if the box is empty), `reply` (writes
 in the own chat; requests only), `change_chat` (mute, pin, archive, and back). Step 3 adds the to-do tools of the
 contract. Leaving groups and unlinking are not offered: they can't be undone. Chats and messages are named by short references that the app hands out, so Claude never
 handles phone numbers unless asked. A send reports back only once WhatsApp has confirmed it, and tells "failed" from
@@ -199,7 +203,7 @@ A new "Assistant" entry in the ⋮ menu:
 
 - on or off (off until the user turns it on; off means no request, no check and no tools);
 - folders it may send files from (none at first; subfolders included, hidden files never);
-- whether to ask before Claude at the PC sends something (yes at first);
+- whether to ask before Claude at the PC sends something (no at first);
 - a button that adds the tools to Claude Code and Claude Desktop, if installed;
 - the models, and how often the to-do check runs (every hour at first; every two hours or never);
 - **Activity:** what was read (which chat, how many messages), sent, kept or refused, and when. No message text.
@@ -248,7 +252,8 @@ Each is useful alone and gets its own plan:
 - From the own chat it gets only what it needs, not the whole PC: chats, files to send, calendar, email, to-dos and
   small changes in FrigoChat.
 - Sending doesn't need the user's exact words.
-- Sending things to people is mostly asked in Claude Code or Claude Desktop.
+- Sending things to people is mostly asked in Claude Code or Claude Desktop, where they want both: a draft in FrigoChat,
+  or sending straight away. Attachments are a big part.
 - FrigoChat starts Claude (approach 1), on the subscription, with some older messages as context.
 
 ## Claude's calls (the user can override)
