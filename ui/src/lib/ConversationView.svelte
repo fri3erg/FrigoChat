@@ -2,6 +2,7 @@
   import { tick, untrack } from 'svelte'
   import { Virtualizer } from 'virtua/svelte'
   import type { Chat, MessageView } from './api'
+  import Avatar from './Avatar.svelte'
   import type { Conversation } from './conversation.svelte'
   import MessageBubble from './MessageBubble.svelte'
   import { dayLabel } from './time'
@@ -75,7 +76,10 @@
 </script>
 
 <section aria-label="Messages">
-  <header><h1 class="clip">{chat.name}</h1></header>
+  <header>
+    <Avatar jid={chat.jid} name={chat.name} group={chat.is_group} />
+    <h1 class="clip">{chat.name}</h1>
+  </header>
   <div class="scroller" bind:this={scroller} bind:clientHeight={height}>
     <div class="space"></div>
     <Virtualizer bind:this={list} data={rows} getKey={(r) => r.message.id} scrollRef={scroller} shift={conversation.grewAtTop} onscroll={scrolled}>
@@ -114,6 +118,7 @@
   header {
     display: flex;
     align-items: center;
+    gap: 14px;
     flex: none;
     height: 60px;
     padding: 0 24px;

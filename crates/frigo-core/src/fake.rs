@@ -9,7 +9,7 @@ use async_trait::async_trait;
 use tokio::sync::mpsc::Sender;
 
 use crate::model::{Jid, Message};
-use crate::wa::{WaClient, WaEvent};
+use crate::wa::{Picture, WaClient, WaEvent};
 
 pub struct FakeWaClient {
     script: Vec<WaEvent>,
@@ -18,6 +18,8 @@ pub struct FakeWaClient {
     /// Ids of each call to `mark_read`.
     pub read: Mutex<Vec<Vec<String>>>,
     pub connects: AtomicU32,
+    /// How often a profile picture was asked for. Everybody has the picture with id "1".
+    pub pictures: AtomicU32,
     ids: AtomicU32,
     pub fail_sends: bool,
     pub fail_downloads: bool,
@@ -30,6 +32,7 @@ impl FakeWaClient {
             sent: Mutex::default(),
             read: Mutex::default(),
             connects: AtomicU32::new(0),
+            pictures: AtomicU32::new(0),
             ids: AtomicU32::new(0),
             fail_sends: false,
             fail_downloads: false,
@@ -102,6 +105,30 @@ impl WaClient for FakeWaClient {
     }
 
     async fn react(&self, _chat: &Jid, _id: &str, _emoji: &str) -> Result<()> {
+        Ok(())
+    }
+
+    async fn picture(&self, _jid: &Jid, known: Option<&str>, dest: &Path) -> Result<Picture> {
+        self.pictures.fetch_add(1, Ordering::SeqCst);
+        if self.fail_downloads {
+            bail!("scripted picture failure");
+        }
+        if known == Some("1") {
+            return Ok(Picture::Unchanged);
+        }
+        std::fs::write(dest, b"picture")?;
+        Ok(Picture::Saved("1".into()))
+    }
+
+    async fn set_pinned(&self, _chat: &Jid, _pinned: bool) -> Result<()> {
+        Ok(())
+    }
+
+    async fn set_archived(&self, _chat: &Jid, _archived: bool) -> Result<()> {
+        Ok(())
+    }
+
+    async fn leave_group(&self, _group: &Jid) -> Result<()> {
         Ok(())
     }
 

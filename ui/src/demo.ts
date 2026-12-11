@@ -60,12 +60,13 @@ const store: Record<string, MessageView[]> = {
     message(ADA, ADA, 'Ada', 400, { kind: { type: 'call', video: false, missed: true }, display: '📞 Missed voice call — check phone' }),
   ],
 }
+const plainChat = { pinned: false, archived: false, left: false }
 const chats: Chat[] = [
-  { jid: GROUP, name: 'Moving day', is_group: true, unread: 0, muted: false, last_ts: now - 900, last_preview: 'Saturday at ten then. I need two people to carry it' },
-  { jid: ADA, name: 'Ada', is_group: false, unread: 2, muted: false, last_ts: now - 400, last_preview: '📞 Missed voice call — check phone' },
+  { jid: GROUP, name: 'Moving day', is_group: true, unread: 0, muted: false, ...plainChat, last_ts: now - 900, last_preview: 'Saturday at ten then. I need two people to carry it' },
+  { jid: ADA, name: 'Ada', is_group: false, unread: 2, muted: false, ...plainChat, pinned: true, last_ts: now - 400, last_preview: '📞 Missed voice call — check phone' },
   ...Array.from({ length: 300 }, (_, i) => ({
     jid: `39100${i}@s.whatsapp.net`, name: ['José', 'Carla', 'Dario', 'Elena'][i % 4] + ` ${i}`, is_group: i % 5 === 0,
-    unread: i % 11 === 0 ? i * 2 : 0, muted: i % 6 === 0, last_ts: now - (i + 1) * 40_000, last_preview: 'See you there',
+    unread: i % 11 === 0 ? i * 2 : 0, muted: i % 6 === 0, ...plainChat, archived: i % 50 === 7, left: i === 10, last_ts: now - (i + 1) * 260_000, last_preview: 'See you there',
   })),
 ]
 
@@ -91,13 +92,18 @@ function sent(chat: string, more: Partial<MessageView>): MessageView {
   return m
 }
 
+function change(jid: string, to: Partial<Chat>) {
+  Object.assign(chats.find((c) => c.jid === jid)!, to)
+  say({ type: 'chats_changed', data: [jid] })
+}
+
 mockWindows('main')
 mockIPC(
   (command, args: any) => {
     switch (command) {
       case 'get_status': return status
       case 'get_me': return ME
-      case 'list_chats': return screen === 'empty' ? [] : [...chats].sort((a, b) => b.last_ts - a.last_ts)
+      case 'list_chats': return screen === 'empty' ? [] : chats.map((c) => ({ ...c })).sort((a, b) => +b.pinned - +a.pinned || b.last_ts - a.last_ts)
       case 'get_messages': {
         const before = (store[args.chat] ?? []).filter((m) => m.ts < (args.beforeTs ?? Infinity))
         return before.slice(-args.limit)
@@ -110,6 +116,10 @@ mockIPC(
       }
       case 'send_text': return sent(args.chat, { text: args.text, display: args.text, quoted_id: args.quoted })
       case 'send_file': return sent(args.chat, { kind: { type: 'document', file_name: args.path }, text: args.caption, display: args.caption ?? '', quoted_id: args.quoted, media: media('', 1000, 'ready', args.path) })
+      case 'get_picture': return args.jid === ADA ? picture(96, 96, '#c98b6b') : null
+      case 'set_pinned': return change(args.chat, { pinned: args.pinned })
+      case 'set_archived': return change(args.chat, { archived: args.archived, pinned: false })
+      case 'leave_group': return change(args.group, { left: true })
       case 'paste_image': return 'C:\\pasted.png'
       case 'react': {
         const all = store[args.chat]

@@ -77,3 +77,28 @@ button:disabled {
   white-space: nowrap;
   text-overflow: ellipsis;
 }
+.sheet {
+  width: 380px;
+  max-width: calc(100vw - 32px);
+  padding: 24px;
+  border: 0;
+  border-radius: 14px;
+  background: var(--door);
+  color: var(--ink);
+}
+.sheet::backdrop {
+  background: rgb(5 20 20 / 0.45);
+}
+.sheet h2 {
+  margin: 0;
+  font: 600 20px var(--name-font);
+}
+.sheet p {
+  color: var(--quiet);
+}
+.sheet footer {
+  display: flex;
+  align-items: center;
+  justify-content: end;
+  gap: 20px;
+}

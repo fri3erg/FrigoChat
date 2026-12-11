@@ -48,6 +48,29 @@ pub fn put_stickers(db: &mut Connection, stickers: &[StickerSource]) -> Result<(
     Ok(tx.commit()?)
 }
 
+/// The newest message of a chat and its time, without its content.
+pub fn newest(db: &Connection, chat: &Jid) -> Result<Option<(Source, i64)>> {
+    Ok(db
+        .query_row(
+            "SELECT s.id, s.raw_chat, s.raw_sender, s.from_me, m.ts
+             FROM messages m JOIN message_source s ON s.chat = m.chat AND s.id = m.id
+             WHERE m.chat = ?1 ORDER BY m.ts DESC, m.rowid DESC LIMIT 1",
+            [&chat.0],
+            |r| {
+                let source = Source {
+                    chat: chat.clone(),
+                    id: r.get(0)?,
+                    raw_chat: r.get(1)?,
+                    raw_sender: r.get(2)?,
+                    from_me: r.get(3)?,
+                    payload: None,
+                };
+                Ok((source, r.get(4)?))
+            },
+        )
+        .optional()?)
+}
+
 pub fn get(db: &Connection, chat: &Jid, id: &str) -> Result<Option<Source>> {
     let found = db
         .query_row(

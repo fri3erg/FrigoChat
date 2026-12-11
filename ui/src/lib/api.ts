@@ -13,6 +13,10 @@ export interface Chat {
   last_ts: number
   last_preview: string
   muted: boolean
+  pinned: boolean
+  archived: boolean
+  /** A group the user is no longer in. */
+  left: boolean
 }
 
 export type MessageKind =
@@ -56,6 +60,7 @@ export type UiEvent =
   | { type: 'message_updated'; data: { chat: Jid; id: string } }
   | { type: 'qr'; data: string }
   | { type: 'connection'; data: { state: 'connected' } | { state: 'disconnected'; reason: string; retry: boolean } }
+  | { type: 'picture_changed'; data: Jid }
   | { type: 'logged_out' }
   | { type: 'notify'; data: { chat: Jid; title: string; body: string } }
 
@@ -87,5 +92,10 @@ export const downloadMedia = (chat: Jid, id: string) => invoke<string>('download
 /** Opens the file of a message in its Windows program, downloading it first if needed. */
 export const openMedia = (chat: Jid, id: string) => invoke<void>('open_media', { chat, id })
 export const openLink = (url: string) => invoke<void>('open_link', { url })
+export const setPinned = (chat: Jid, pinned: boolean) => invoke<void>('set_pinned', { chat, pinned })
+export const setArchived = (chat: Jid, archived: boolean) => invoke<void>('set_archived', { chat, archived })
+export const leaveGroup = (group: Jid) => invoke<void>('leave_group', { group })
+/** The file of a profile picture, or null if there is none or it can't be had now. */
+export const getPicture = (jid: Jid) => invoke<string | null>('get_picture', { jid })
 /** An empty emoji takes the reaction back. */
 export const react = (chat: Jid, id: string, emoji: string) => invoke<void>('react', { chat, id, emoji })

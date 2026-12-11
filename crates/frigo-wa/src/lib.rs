@@ -10,11 +10,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Context, Result, anyhow, bail, ensure};
 use async_trait::async_trait;
 use frigo_core::media::outgoing;
 use frigo_core::model::{Jid, Message, MessageKind};
-use frigo_core::wa::{WaClient, WaEvent};
+use frigo_core::wa::{Picture, WaClient, WaEvent};
 use frigo_core::{db, wa};
 use rusqlite::Connection;
 use tokio::sync::mpsc::Sender;
@@ -22,6 +22,7 @@ use whatsapp_rust::RunCompletionReason;
 use whatsapp_rust::bot::{Bot, BotRunOutcome};
 use whatsapp_rust::download::MediaType;
 use whatsapp_rust::features::PresencePolicy;
+use whatsapp_rust::http::HttpRequest;
 use whatsapp_rust::media::{self, DocumentOptions, ImageOptions, VideoOptions};
 use whatsapp_rust::prelude::{ChannelEventHandler, Client, Event, MessageId, MessageRef};
 use whatsapp_rust::store::traits::ProtocolStore;
@@ -30,7 +31,10 @@ use whatsapp_rust::wacore::proto_helpers::build_quote_context_with_info;
 use whatsapp_rust::wacore::stanza::groups::GroupNotificationAction;
 use whatsapp_rust::wacore::store::DevicePropsOverride;
 use whatsapp_rust::waproto::{protobuf::MessageField, whatsapp as proto};
-use whatsapp_rust::{SendOptions, SendRequest};
+use whatsapp_rust::{
+    AppStateResyncMode, ProfilePictureLookup, ProfilePictureRequest, ProfilePictureTarget,
+    ProfilePictureType, SendOptions, SendRequest, WAPatchName, message_range,
+};
 
 use crate::convert::{Converted, Converter, Source};
 use crate::store::EncryptedStore;
@@ -40,6 +44,8 @@ const DEVICE_NAME: &str = "FrigoChat";
 /// Each round shows about six QR codes over two to three minutes. Then give up rather than keep
 /// reconnecting for ever from an app nobody is looking at.
 const QR_ROUNDS: u32 = 10;
+/// Set once the chats pinned and archived on the phone are known here. Earlier versions ignored them.
+const CHAT_STATES_KNOWN: &str = "wa.chat_states_known";
 
 pub struct WhatsAppRust {
     db_path: PathBuf,
@@ -107,6 +113,13 @@ impl WhatsAppRust {
             tracing::error!("could not record a sent message: {e:#}");
         }
         Ok(())
+    }
+
+    /// The address the phone knows a chat by, and its newest message.
+    fn chat_state(&self, chat: &Jid) -> Result<(whatsapp_rust::Jid, Option<(Source, i64)>)> {
+        let newest = self.with_db(|db| sources::newest(db, chat))?;
+        let raw = newest.as_ref().map_or(&chat.0, |(s, _)| &s.raw_chat);
+        Ok((raw.parse().context("not a WhatsApp address")?, newest))
     }
 
     fn quote(&self, chat: &Jid, id: &str) -> Result<proto::ContextInfo> {
@@ -332,6 +345,67 @@ impl WaClient for WhatsAppRust {
         Ok(())
     }
 
+    async fn picture(&self, jid: &Jid, known: Option<&str>, dest: &Path) -> Result<Picture> {
+        let client = self.client()?;
+        let raw: whatsapp_rust::Jid = jid.0.parse().context("not a WhatsApp address")?;
+        let target = match jid.is_group() {
+            true => ProfilePictureTarget::Group(&raw),
+            false => ProfilePictureTarget::Contact(&raw),
+        };
+        let request = ProfilePictureRequest::new(target, ProfilePictureType::Preview);
+        let picture = match client.pictures().lookup(request.existing_id(known)).await? {
+            ProfilePictureLookup::Found(picture) => picture,
+            ProfilePictureLookup::Unchanged => return Ok(Picture::Unchanged),
+            _ => return Ok(Picture::None),
+        };
+        let answer = client
+            .http_client()
+            .execute(HttpRequest::get(&picture.url))
+            .await?;
+        ensure!(
+            answer.status_code == 200,
+            "the picture server answered {}",
+            answer.status_code
+        );
+        tokio::fs::write(dest, answer.body).await?;
+        Ok(Picture::Saved(picture.id))
+    }
+
+    async fn set_pinned(&self, chat: &Jid, pinned: bool) -> Result<()> {
+        let client = self.client()?;
+        let (raw, _) = self.chat_state(chat)?;
+        match pinned {
+            true => client.chat_actions().pin_chat(&raw).await?,
+            false => client.chat_actions().unpin_chat(&raw).await?,
+        }
+        Ok(())
+    }
+
+    async fn set_archived(&self, chat: &Jid, archived: bool) -> Result<()> {
+        let client = self.client()?;
+        let (raw, newest) = self.chat_state(chat)?;
+        // Tells the phone which messages the user had seen when archiving.
+        let range = match &newest {
+            None => None,
+            Some((source, ts)) => {
+                let sender = source.raw_sender.parse()?;
+                let id = MessageId::new(source.id.as_str())?;
+                let message = MessageRef::new(&raw, id, Some(&sender), source.from_me)?;
+                Some(message_range(*ts, None, [(message, *ts)]))
+            }
+        };
+        match archived {
+            true => client.chat_actions().archive_chat(&raw, range).await?,
+            false => client.chat_actions().unarchive_chat(&raw, range).await?,
+        }
+        Ok(())
+    }
+
+    async fn leave_group(&self, group: &Jid) -> Result<()> {
+        let raw: whatsapp_rust::Jid = group.0.parse().context("not a WhatsApp address")?;
+        Ok(self.client()?.groups().leave(raw).await?)
+    }
+
     async fn logout(&self) -> Result<()> {
         let client = self.client()?;
         self.shared.logging_out.store(true, Ordering::SeqCst);
@@ -524,6 +598,12 @@ impl Link {
                 .await?;
             }
             Event::MuteUpdate(update) => self.emit(self.converter.mute(update)).await,
+            Event::PinUpdate(update) => self.emit(self.converter.pin(update)).await,
+            Event::ArchiveUpdate(update) => self.emit(self.converter.archive(update)).await,
+            Event::PictureUpdate(update) => {
+                let jid = self.converter.jid(&update.jid);
+                self.emit(WaEvent::PictureChanged(jid)).await;
+            }
             Event::GroupUpdate(update) => {
                 if let GroupNotificationAction::Subject { subject, .. } = &*update.action {
                     self.emit(group_name(&self.converter.jid(&update.group_jid), subject))
@@ -549,10 +629,13 @@ impl Link {
         }
         if !self.groups_named {
             self.groups_named = true;
+            tokio::spawn(learn_chat_states(self.db_path.clone(), client.clone()));
             let (client, events) = (client.clone(), self.events.clone());
             tokio::spawn(async move {
                 match client.groups().list_participating().await {
                     Ok(groups) => {
+                        let ids = groups.iter().map(|g| Jid(g.id.to_string())).collect();
+                        let _ = events.send(WaEvent::Groups(ids)).await;
                         for group in groups {
                             if let Some(subject) = &group.subject {
                                 let _ = events
@@ -589,6 +672,23 @@ impl Link {
     async fn emit(&self, event: WaEvent) {
         // Fails only when the app is closing.
         let _ = self.events.send(event).await;
+    }
+}
+
+/// Asks once for everything the phone has pinned or archived; changes after that come by themselves.
+async fn learn_chat_states(db_path: PathBuf, client: Arc<Client>) {
+    let learn = async {
+        if db::kv::get(&db::open(&db_path)?, CHAT_STATES_KNOWN)?.is_some() {
+            return Ok(());
+        }
+        let report = client
+            .resync_app_state([WAPatchName::RegularLow], AppStateResyncMode::Snapshot)
+            .await?;
+        ensure!(report.all_synced(), "WhatsApp did not send all of them");
+        db::kv::put(&db::open(&db_path)?, CHAT_STATES_KNOWN, b"1")
+    };
+    if let Err(e) = learn.await {
+        tracing::warn!("could not get the pinned and archived chats: {e:#}");
     }
 }
 

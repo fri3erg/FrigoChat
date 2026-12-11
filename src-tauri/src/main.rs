@@ -48,6 +48,10 @@ fn main() {
             commands::open_media,
             commands::open_link,
             commands::react,
+            commands::get_picture,
+            commands::set_pinned,
+            commands::set_archived,
+            commands::leave_group,
         ])
         .run(tauri::generate_context!())
         .expect("FrigoChat could not start");

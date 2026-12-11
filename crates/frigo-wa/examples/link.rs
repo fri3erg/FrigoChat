@@ -73,6 +73,11 @@ async fn main() -> Result<()> {
             WaEvent::Ack { status, .. } => format!("Ack {status:?}"),
             WaEvent::Reaction { .. } => "Reaction".into(),
             WaEvent::ReadElsewhere { .. } => "ReadElsewhere".into(),
+            WaEvent::Pinned { .. } => "Pinned".into(),
+            WaEvent::Archived { archived, .. } => format!("Archived {archived}"),
+            WaEvent::Groups(groups) => format!("Groups {}", groups.len()),
+            WaEvent::LeftGroup(_) => "LeftGroup".into(),
+            WaEvent::PictureChanged(_) => "PictureChanged".into(),
         };
         *counts.entry(label).or_default() += 1;
     }

@@ -152,3 +152,24 @@ pub async fn paste_image(request: Request<'_>) -> Answer<String> {
 pub async fn react(app: App<'_>, chat: Jid, id: String, emoji: String) -> Answer<()> {
     answer(app.react(&chat, &id, &emoji).await)
 }
+
+#[tauri::command]
+pub async fn get_picture(app: App<'_>, jid: Jid) -> Answer<Option<String>> {
+    let path = answer(app.picture(&jid).await)?;
+    Ok(path.map(|p| p.to_string_lossy().into_owned()))
+}
+
+#[tauri::command]
+pub async fn set_pinned(app: App<'_>, chat: Jid, pinned: bool) -> Answer<()> {
+    answer(app.set_pinned(&chat, pinned).await)
+}
+
+#[tauri::command]
+pub async fn set_archived(app: App<'_>, chat: Jid, archived: bool) -> Answer<()> {
+    answer(app.set_archived(&chat, archived).await)
+}
+
+#[tauri::command]
+pub async fn leave_group(app: App<'_>, group: Jid) -> Answer<()> {
+    answer(app.leave_group(&group).await)
+}

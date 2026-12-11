@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import type { Chat } from '../src/lib/api.ts'
+import { oldChats, silentGroups } from '../src/lib/cleanup.ts'
 import { mergeNewest } from '../src/lib/merge.ts'
 import { isOnlyEmoji, parse } from '../src/lib/text.ts'
 import { dayLabel, listTime } from '../src/lib/time.ts'
@@ -67,4 +69,23 @@ test('the newest page joins what is already loaded', () => {
   assert.deepEqual(mergeNewest(old, [m('x', 8), m('y', 9)]).map((x) => x.id), ['x', 'y'])
   assert.deepEqual(mergeNewest(old, []), [])
   assert.deepEqual(mergeNewest([], page), page)
+})
+
+test('what the clean-up offers', () => {
+  const now = at(2026, 12, 11)
+  const chat = (jid: string, last_ts: number, more: Partial<Chat> = {}): Chat => ({
+    jid, last_ts, name: jid, is_group: true, unread: 0, last_preview: '', muted: false, pinned: false, archived: false, left: false, ...more,
+  })
+  const chats = [
+    chat('recent', at(2026, 1, 1)),
+    chat('old', at(2025, 6, 1)),
+    chat('silent', at(2024, 6, 1)),
+    chat('person', at(2024, 6, 1), { is_group: false }),
+    chat('pinned', at(2024, 6, 1), { pinned: true }),
+    chat('archived', at(2024, 6, 1), { archived: true }),
+    chat('left', at(2024, 6, 1), { left: true }),
+    chat('no date', 0),
+  ]
+  assert.deepEqual(oldChats(chats, now).map((c) => c.jid), ['old', 'silent', 'person', 'left'])
+  assert.deepEqual(silentGroups(chats, now).map((c) => c.jid), ['silent', 'archived'])
 })

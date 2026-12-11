@@ -7,7 +7,7 @@ use super::{contacts, messages};
 use crate::model::{Chat, Jid};
 use crate::{placeholder, unix_now};
 
-/// Newest first. Chats where nothing was ever said are left out.
+/// Pinned chats first, then the newest. Chats where nothing was ever said are left out.
 pub fn list(conn: &Connection) -> Result<Vec<Chat>> {
     list_at(conn, unix_now())
 }
@@ -15,8 +15,9 @@ pub fn list(conn: &Connection) -> Result<Vec<Chat>> {
 pub(crate) fn list_at(conn: &Connection, now: i64) -> Result<Vec<Chat>> {
     let mut chats = conn
         .prepare_cached(
-            "SELECT jid, is_group, unread, last_ts, last_preview, muted_until > ?1
-             FROM chats WHERE last_ts > 0 ORDER BY last_ts DESC, jid",
+            "SELECT jid, is_group, unread, last_ts, last_preview, muted_until > ?1,
+                 pinned_ts > 0, archived, left_group
+             FROM chats WHERE last_ts > 0 ORDER BY pinned_ts DESC, last_ts DESC, jid",
         )?
         .query_map([now], |r| {
             Ok(Chat {
@@ -27,6 +28,9 @@ pub(crate) fn list_at(conn: &Connection, now: i64) -> Result<Vec<Chat>> {
                 last_ts: r.get(3)?,
                 last_preview: r.get(4)?,
                 muted: r.get(5)?,
+                pinned: r.get(6)?,
+                archived: r.get(7)?,
+                left: r.get(8)?,
             })
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -51,6 +55,50 @@ pub fn upsert(conn: &Connection, chat: &Chat) -> Result<()> {
     )?
     .execute((&chat.jid.0, &chat.name, chat.unread, chat.last_ts))?;
     Ok(())
+}
+
+/// `at` is when the chat was pinned; `None` unpins it.
+pub fn set_pinned(conn: &Connection, chat: &Jid, at: Option<i64>) -> Result<()> {
+    ensure(conn, chat)?;
+    conn.execute(
+        "UPDATE chats SET pinned_ts = ?2 WHERE jid = ?1",
+        (&chat.0, at.unwrap_or(0)),
+    )?;
+    Ok(())
+}
+
+/// WhatsApp unpins a chat when it is archived.
+pub fn set_archived(conn: &Connection, chat: &Jid, archived: bool) -> Result<()> {
+    ensure(conn, chat)?;
+    conn.execute(
+        "UPDATE chats SET archived = ?2, pinned_ts = iif(?2, 0, pinned_ts) WHERE jid = ?1",
+        (&chat.0, archived),
+    )?;
+    Ok(())
+}
+
+pub fn set_left(conn: &Connection, group: &Jid, left: bool) -> Result<()> {
+    conn.execute(
+        "UPDATE chats SET left_group = ?2 WHERE jid = ?1",
+        (&group.0, left),
+    )?;
+    Ok(())
+}
+
+/// Notes which groups the user is still in. Returns the ones that changed.
+pub fn set_memberships(conn: &Connection, groups: &[Jid]) -> Result<Vec<Jid>> {
+    let mut query = conn.prepare("SELECT jid, left_group FROM chats WHERE is_group")?;
+    let known = query
+        .query_map([], |r| Ok((Jid(r.get(0)?), r.get(1)?)))?
+        .collect::<rusqlite::Result<Vec<(Jid, bool)>>>()?;
+    let mut changed = Vec::new();
+    for (group, left) in known {
+        if groups.contains(&group) == left {
+            set_left(conn, &group, !left)?;
+            changed.push(group);
+        }
+    }
+    Ok(changed)
 }
 
 pub fn set_muted(conn: &Connection, chat: &Jid, until: i64) -> Result<()> {
@@ -106,22 +154,25 @@ pub(crate) fn refresh_last(conn: &Connection, chat: &Jid) -> Result<()> {
 
 pub(crate) struct Attention {
     pub read_ts: i64,
+    pub archived: bool,
     pub muted_until: i64,
 }
 
 pub(crate) fn attention(conn: &Connection, chat: &Jid) -> Result<Attention> {
     let found = conn
-        .prepare_cached("SELECT read_ts, muted_until FROM chats WHERE jid = ?1")?
+        .prepare_cached("SELECT read_ts, muted_until, archived FROM chats WHERE jid = ?1")?
         .query_row([&chat.0], |r| {
             Ok(Attention {
                 read_ts: r.get(0)?,
                 muted_until: r.get(1)?,
+                archived: r.get(2)?,
             })
         })
         .optional()?;
     Ok(found.unwrap_or(Attention {
         read_ts: 0,
         muted_until: 0,
+        archived: false,
     }))
 }
 

@@ -5,7 +5,7 @@ use rusqlite::Connection;
 use serde::Serialize;
 
 use crate::db::messages::{self, Stored};
-use crate::db::{chats, contacts};
+use crate::db::{chats, contacts, pictures};
 use crate::model::{Jid, Message};
 use crate::wa::WaEvent;
 use crate::{placeholder, unix_now};
@@ -26,6 +26,7 @@ pub enum UiEvent {
     Qr(String),
     Connection(ConnState),
     LoggedOut,
+    PictureChanged(Jid),
     Notify {
         chat: Jid,
         title: String,
@@ -102,6 +103,26 @@ fn store(
             chats::set_muted(conn, &chat, until)?;
             chat_changed(true, chat)
         }
+        WaEvent::Pinned { chat, at } => {
+            chats::set_pinned(conn, &chat, at)?;
+            chat_changed(true, chat)
+        }
+        WaEvent::Archived { chat, archived } => {
+            chats::set_archived(conn, &chat, archived)?;
+            chat_changed(true, chat)
+        }
+        WaEvent::Groups(groups) => match chats::set_memberships(conn, &groups)? {
+            changed if changed.is_empty() => vec![],
+            changed => vec![UiEvent::ChatsChanged(changed)],
+        },
+        WaEvent::LeftGroup(group) => {
+            chats::set_left(conn, &group, true)?;
+            chat_changed(true, group)
+        }
+        WaEvent::PictureChanged(jid) => {
+            pictures::expire(conn, &jid)?;
+            vec![UiEvent::PictureChanged(jid)]
+        }
         WaEvent::ReadElsewhere { chat, up_to_ts } => {
             chat_changed(chats::mark_read(conn, &chat, up_to_ts)?, chat)
         }
@@ -148,7 +169,8 @@ fn message(
             chats::mark_read(conn, &chat, msg.ts)?;
         } else if msg.ts > attention.read_ts {
             chats::add_unread(conn, &chat)?;
-            if attention.muted_until <= now && msg.ts >= now - NOTIFY_WITHIN_SECS {
+            let silent = attention.archived || attention.muted_until > now;
+            if !silent && msg.ts >= now - NOTIFY_WITHIN_SECS {
                 notify = Some(notification(conn, &msg)?);
             }
         }
@@ -275,6 +297,9 @@ mod tests {
             last_ts,
             last_preview: String::new(),
             muted: false,
+            pinned: false,
+            archived: false,
+            left: false,
         })
     }
 
@@ -661,6 +686,72 @@ mod tests {
         assert_eq!(quoted.sender_name, "Anna");
         assert_eq!(quoted.display, "🎵 Audio — open on phone");
         assert_eq!(page[2].quoted, None);
+    }
+
+    fn order(db: &Db) -> Vec<String> {
+        let chats = chats::list_at(&db.conn, NOW).unwrap();
+        chats.into_iter().map(|c| c.jid.0).collect()
+    }
+
+    fn msg_in(chat: &str, id: &str, ts: i64) -> WaEvent {
+        WaEvent::Message(Message {
+            chat: jid(chat),
+            ..msg(id, ts)
+        })
+    }
+
+    #[test]
+    fn pinned_chats_come_first_until_unpinned_or_archived() {
+        let db = Db::new();
+        for (chat, ts) in [("a@x", 1), ("b@x", 2), ("c@x", 3)] {
+            db.apply(msg_in(chat, "1", ts));
+        }
+        let pin = |chat: &str, at| WaEvent::Pinned {
+            chat: jid(chat),
+            at,
+        };
+        db.apply(pin("a@x", Some(10)));
+        db.apply(pin("b@x", Some(20)));
+        assert_eq!(order(&db), ["b@x", "a@x", "c@x"]);
+        assert!(db.chat("a@x").pinned);
+        db.apply(pin("b@x", None));
+        assert_eq!(order(&db), ["a@x", "c@x", "b@x"]);
+        db.apply(WaEvent::Archived {
+            chat: jid("a@x"),
+            archived: true,
+        });
+        let a = db.chat("a@x");
+        assert!(a.archived && !a.pinned);
+    }
+
+    #[test]
+    fn an_archived_chat_counts_messages_but_never_notifies() {
+        let db = Db::new();
+        db.apply(WaEvent::Archived {
+            chat: jid(ANNA),
+            archived: true,
+        });
+        let events = db.apply(WaEvent::Message(msg("1", NOW)));
+        assert!(!events.iter().any(|e| matches!(e, UiEvent::Notify { .. })));
+        assert_eq!(db.chat(ANNA).unread, 1);
+        assert!(db.chat(ANNA).archived);
+    }
+
+    #[test]
+    fn groups_the_user_left_are_known() {
+        let db = Db::new();
+        db.apply(msg_in(GROUP, "1", NOW));
+        db.apply(msg_in("88@g.us", "1", NOW));
+        db.apply(WaEvent::Message(msg("1", NOW)));
+        let groups = WaEvent::Groups(vec![jid(GROUP)]);
+        assert_eq!(
+            db.apply(groups.clone()),
+            vec![UiEvent::ChatsChanged(vec![jid("88@g.us")])]
+        );
+        assert_eq!(db.apply(groups), vec![]);
+        assert!(db.chat("88@g.us").left && !db.chat(GROUP).left && !db.chat(ANNA).left);
+        db.apply(WaEvent::LeftGroup(jid(GROUP)));
+        assert!(db.chat(GROUP).left);
     }
 
     #[test]

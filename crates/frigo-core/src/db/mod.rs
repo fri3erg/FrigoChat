@@ -2,6 +2,7 @@ pub mod chats;
 pub mod contacts;
 pub mod kv;
 pub mod messages;
+pub mod pictures;
 pub mod views;
 
 use std::path::Path;
@@ -11,7 +12,11 @@ use anyhow::{Result, ensure};
 use rusqlite::{Connection, TransactionBehavior};
 
 /// Each entry upgrades the schema by one version. Append only; never edit a shipped entry.
-const MIGRATIONS: &[&str] = &[include_str!("schema.sql"), include_str!("v2_sync.sql")];
+const MIGRATIONS: &[&str] = &[
+    include_str!("schema.sql"),
+    include_str!("v2_sync.sql"),
+    include_str!("v3_chats.sql"),
+];
 
 /// Opens the database, creating or upgrading the schema as needed.
 pub fn open(path: &Path) -> Result<Connection> {
@@ -19,13 +24,16 @@ pub fn open(path: &Path) -> Result<Connection> {
     conn.busy_timeout(Duration::from_millis(5000))?;
     conn.pragma_update(None, "journal_mode", "WAL")?;
     conn.pragma_update(None, "synchronous", "NORMAL")?;
+    // Take the write lock first. One that starts by reading can't wait for another writer, and the
+    // encryption keys are written to this file from another connection all the time.
+    conn.set_transaction_behavior(TransactionBehavior::Immediate);
     migrate(&mut conn)?;
     Ok(conn)
 }
 
 fn migrate(conn: &mut Connection) -> Result<()> {
-    // Immediate: takes the write lock before reading the version, so two processes can't both migrate.
-    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    // Takes the write lock before reading the version, so two processes can't both migrate.
+    let tx = conn.transaction()?;
     let current: usize = tx.query_row("PRAGMA user_version", [], |r| r.get::<_, u32>(0))? as usize;
     ensure!(
         current <= MIGRATIONS.len(),
@@ -85,5 +93,30 @@ mod tests {
             .query_row("SELECT count(*) FROM kv", [], |r| r.get(0))
             .unwrap();
         assert_eq!(kept, 1, "reopening must keep existing rows");
+    }
+
+    #[test]
+    fn a_transaction_waits_for_another_writer() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t.db");
+        let (ours, other) = (open(&path).unwrap(), open(&path).unwrap());
+        let count = "SELECT count(*) FROM kv";
+        let write = "INSERT INTO kv (key, value) VALUES (?1, x'01')";
+
+        let theirs = other.unchecked_transaction().unwrap();
+        theirs.execute(write, ["theirs"]).unwrap();
+        std::thread::scope(|s| {
+            s.spawn(move || {
+                let tx = ours.unchecked_transaction().unwrap();
+                // Reading first is what used to make the write fail at once.
+                tx.query_row(count, [], |r| r.get::<_, i64>(0)).unwrap();
+                tx.execute(write, ["ours"]).unwrap();
+                tx.commit().unwrap();
+            });
+            std::thread::sleep(Duration::from_millis(300));
+            theirs.commit().unwrap();
+        });
+        let both: i64 = other.query_row(count, [], |r| r.get(0)).unwrap();
+        assert_eq!(both, 2);
     }
 }

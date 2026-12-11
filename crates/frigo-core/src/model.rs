@@ -21,6 +21,10 @@ pub struct Chat {
     pub last_ts: i64,
     pub last_preview: String,
     pub muted: bool,
+    pub pinned: bool,
+    pub archived: bool,
+    /// A group the user is no longer in.
+    pub left: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

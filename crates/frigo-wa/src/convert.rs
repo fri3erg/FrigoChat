@@ -10,7 +10,8 @@ use whatsapp_rust::Server;
 use whatsapp_rust::prelude::MessageExt;
 use whatsapp_rust::types::call::{CallAction, IncomingCall, MissedCall};
 use whatsapp_rust::types::events::{
-    ContactUpdate, FavoriteStickerUpdate, MarkChatAsReadUpdate, MuteUpdate, Receipt,
+    ArchiveUpdate, ContactUpdate, FavoriteStickerUpdate, MarkChatAsReadUpdate, MuteUpdate,
+    PinUpdate, Receipt,
 };
 use whatsapp_rust::types::message::{MessageInfo, MessageSource};
 use whatsapp_rust::types::presence::ReceiptType;
@@ -256,6 +257,20 @@ impl Converter {
         }
     }
 
+    pub fn pin(&self, update: &PinUpdate) -> WaEvent {
+        WaEvent::Pinned {
+            chat: self.jid(&update.jid),
+            at: (update.action.pinned == Some(true)).then(|| update.timestamp.as_secs().max(1)),
+        }
+    }
+
+    pub fn archive(&self, update: &ArchiveUpdate) -> WaEvent {
+        WaEvent::Archived {
+            chat: self.jid(&update.jid),
+            archived: update.action.archived == Some(true),
+        }
+    }
+
     /// Remembers whether a ringing call is video, which the missed-call event doesn't say.
     pub fn ringing(&mut self, call: &IncomingCall) {
         if let CallAction::Offer {
@@ -354,6 +369,9 @@ impl Converter {
                 .unwrap_or(0) as i64,
             last_preview: String::new(),
             muted: false,
+            pinned: false,
+            archived: false,
+            left: false,
         }));
         if let Some(end) = c.mute_end_time.filter(|end| *end != 0) {
             out.events.push(WaEvent::Muted {

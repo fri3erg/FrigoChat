@@ -33,6 +33,20 @@ pub enum WaEvent {
         chat: Jid,
         until: i64,
     },
+    /// `at` is when the chat was pinned; `None` when it no longer is.
+    Pinned {
+        chat: Jid,
+        at: Option<i64>,
+    },
+    Archived {
+        chat: Jid,
+        archived: bool,
+    },
+    /// Every group the user is in.
+    Groups(Vec<Jid>),
+    LeftGroup(Jid),
+    /// A person or group has a new profile picture, or none any more.
+    PictureChanged(Jid),
     /// New, or missed while offline.
     Message(Message),
     /// From history sync: already accounted for in the chat's unread count, never notified.
@@ -54,6 +68,17 @@ pub enum WaEvent {
         chat: Jid,
         up_to_ts: i64,
     },
+}
+
+/// The profile picture of a person or group.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Picture {
+    /// Stored in the file asked for; this is its id.
+    Saved(String),
+    /// Still the one already known.
+    Unchanged,
+    /// There is none, or the user may not see it.
+    None,
 }
 
 #[async_trait]
@@ -80,5 +105,11 @@ pub trait WaClient: Send + Sync {
     async fn mark_read(&self, chat: &Jid, ids: &[String]) -> Result<()>;
     /// An empty `emoji` removes the reaction.
     async fn react(&self, chat: &Jid, id: &str, emoji: &str) -> Result<()>;
+    /// `known` is the id of the picture already stored.
+    async fn picture(&self, jid: &Jid, known: Option<&str>, dest: &Path) -> Result<Picture>;
+    /// Like everything below, also changes it on the user's phone.
+    async fn set_pinned(&self, chat: &Jid, pinned: bool) -> Result<()>;
+    async fn set_archived(&self, chat: &Jid, archived: bool) -> Result<()>;
+    async fn leave_group(&self, group: &Jid) -> Result<()>;
     async fn logout(&self) -> Result<()>;
 }

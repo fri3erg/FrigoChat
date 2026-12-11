@@ -7,19 +7,26 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail, ensure};
+use frigo_core::db::pictures::{self, Known};
 use frigo_core::db::views::{self, MessageView};
 use frigo_core::db::{self, chats, messages};
 use frigo_core::media::outgoing;
 use frigo_core::model::{Ack, Chat, Jid, MediaRef, MediaState, Message, MessageKind};
 use frigo_core::sync::{self, ConnState, UiEvent};
 use frigo_core::unix_now;
-use frigo_core::wa::{WaClient, WaEvent};
+use frigo_core::wa::{Picture, WaClient, WaEvent};
 use rusqlite::{Connection, ErrorCode};
 use tokio::sync::mpsc::Receiver;
 use tokio::sync::{Notify, Semaphore};
 
 const EVENTS_PER_TRANSACTION: usize = 200;
 const PARALLEL_DOWNLOADS: usize = 4;
+/// Pictures change rarely, and WhatsApp says when those of contacts do.
+const PICTURE_SECS: i64 = 7 * 24 * 3600;
+/// Between two requests for pictures, so that scrolling through the chats doesn't flood WhatsApp.
+const PICTURE_PAUSE: Duration = Duration::from_millis(if cfg!(test) { 1 } else { 250 });
+/// After WhatsApp refuses one.
+const PICTURE_BACKOFF: Duration = Duration::from_secs(120);
 const FIRST_RETRY: Duration = Duration::from_secs(5);
 const LAST_RETRY: Duration = Duration::from_secs(300);
 
@@ -37,6 +44,8 @@ pub struct Runtime {
     downloading: Mutex<HashSet<(Jid, String)>>,
     download_slots: Semaphore,
     retry_now: Notify,
+    /// Until when not to ask for pictures. Held while asking: one at a time.
+    pictures_from: tokio::sync::Mutex<Option<Instant>>,
 }
 
 #[derive(Default)]
@@ -75,6 +84,7 @@ impl Runtime {
             downloading: Mutex::default(),
             download_slots: Semaphore::new(PARALLEL_DOWNLOADS),
             retry_now: Notify::new(),
+            pictures_from: tokio::sync::Mutex::default(),
         }))
     }
 
@@ -425,7 +435,93 @@ impl Runtime {
         })
     }
 
+    // Chats
+
+    pub async fn set_pinned(&self, chat: &Jid, pinned: bool) -> Result<()> {
+        self.client.set_pinned(chat, pinned).await?;
+        self.apply(WaEvent::Pinned {
+            chat: chat.clone(),
+            at: pinned.then(unix_now),
+        })
+    }
+
+    pub async fn set_archived(&self, chat: &Jid, archived: bool) -> Result<()> {
+        self.client.set_archived(chat, archived).await?;
+        self.apply(WaEvent::Archived {
+            chat: chat.clone(),
+            archived,
+        })
+    }
+
+    pub async fn leave_group(&self, group: &Jid) -> Result<()> {
+        ensure!(group.is_group(), "this is not a group");
+        self.client.leave_group(group).await?;
+        self.apply(WaEvent::LeftGroup(group.clone()))
+    }
+
     // Media
+
+    /// The file with the profile picture of a person or group, if there is one.
+    pub async fn picture(&self, jid: &Jid) -> Result<Option<PathBuf>> {
+        if let (known, true) = self.known_picture(jid)? {
+            return Ok(known.path.map(Into::into));
+        }
+        let mut wait_until = self.pictures_from.lock().await;
+        // Somebody else may have asked meanwhile.
+        let (known, fresh) = self.known_picture(jid)?;
+        let resting = wait_until.is_some_and(|until| Instant::now() < until);
+        if fresh || resting || !self.is_connected() {
+            return Ok(known.path.map(Into::into));
+        }
+        tokio::time::sleep(PICTURE_PAUSE).await;
+
+        let part = self.media_dir.join("pictures").join("new.part");
+        create_parent(&part).await?;
+        let stored = known.path.as_ref().and(known.picture_id.as_deref());
+        let mut now = match self.client.picture(jid, stored, &part).await {
+            Ok(Picture::Unchanged) => known.clone(),
+            Ok(Picture::None) => Known::default(),
+            Ok(Picture::Saved(id)) => {
+                // A new name for a new picture, or the window would go on showing the old one.
+                let name = format!("{}-{}.jpg", clean(&jid.0), clean(&id));
+                let path = part.with_file_name(name);
+                tokio::fs::rename(&part, &path).await?;
+                Known {
+                    picture_id: Some(id),
+                    path: Some(path.to_string_lossy().into_owned()),
+                    checked_ts: 0,
+                }
+            }
+            Err(e) => {
+                tracing::warn!("could not get a profile picture: {e:#}");
+                *wait_until = Some(Instant::now() + PICTURE_BACKOFF);
+                return Ok(known.path.map(Into::into));
+            }
+        };
+        now.checked_ts = unix_now();
+        pictures::put(&lock(&self.writer), jid, &now)?;
+        if let Some(old) = known.path.filter(|old| now.path.as_ref() != Some(old)) {
+            let _ = tokio::fs::remove_file(old).await;
+        }
+        Ok(now.path.map(Into::into))
+    }
+
+    /// What is stored, and whether that is recent enough.
+    fn known_picture(&self, jid: &Jid) -> Result<(Known, bool)> {
+        let mut known = pictures::get(&lock(&self.reader), jid)?.unwrap_or_default();
+        let mut fresh = known.checked_ts > unix_now() - PICTURE_SECS;
+        if known.path.as_ref().is_some_and(|p| !Path::new(p).is_file()) {
+            (known.path, fresh) = (None, false);
+        }
+        Ok((known, fresh))
+    }
+
+    fn is_connected(&self) -> bool {
+        matches!(
+            *lock(&self.status),
+            Some(UiEvent::Connection(ConnState::Connected))
+        )
+    }
 
     /// Returns the file of a message, fetching it if needed.
     pub async fn download(&self, chat: &Jid, id: &str) -> Result<PathBuf> {
@@ -815,6 +911,47 @@ mod tests {
         std::fs::remove_file(&path).unwrap();
         app.runtime.download(&anna(), "1").await.unwrap();
         assert!(path.exists(), "fetched again once the file is gone");
+    }
+
+    #[tokio::test]
+    async fn a_profile_picture_is_asked_for_once_until_it_changes() {
+        let app = App::new(FakeWaClient::new(vec![WaEvent::Connected]));
+        let asked = || app.fake.pictures.load(std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(app.runtime.picture(&anna()).await.unwrap(), None);
+        assert_eq!(asked(), 0, "not while offline");
+
+        app.runtime.session().await;
+        let path = app.runtime.picture(&anna()).await.unwrap().unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"picture");
+        app.runtime.picture(&anna()).await.unwrap();
+        assert_eq!(asked(), 1);
+
+        app.runtime.apply(WaEvent::PictureChanged(anna())).unwrap();
+        assert_eq!(
+            app.runtime.picture(&anna()).await.unwrap(),
+            Some(path.clone())
+        );
+        assert_eq!(asked(), 2);
+
+        std::fs::remove_file(&path).unwrap();
+        assert!(app.runtime.picture(&anna()).await.unwrap().is_some());
+        assert_eq!(asked(), 3, "fetched again once the file is gone");
+    }
+
+    #[tokio::test]
+    async fn a_refused_picture_stops_further_requests_for_a_while() {
+        let mut fake = FakeWaClient::new(vec![WaEvent::Connected]);
+        fake.fail_downloads = true;
+        let app = App::new(fake);
+        app.runtime.session().await;
+        for who in ["1@s.whatsapp.net", "2@s.whatsapp.net"] {
+            let picture = app.runtime.picture(&Jid(who.into())).await.unwrap();
+            assert_eq!(picture, None);
+        }
+        assert_eq!(
+            app.fake.pictures.load(std::sync::atomic::Ordering::SeqCst),
+            1
+        );
     }
 
     #[test]

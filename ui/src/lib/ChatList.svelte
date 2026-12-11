@@ -1,23 +1,35 @@
 <script lang="ts">
   import { VList } from 'virtua/svelte'
-  import { logout, reconnect, type Chat, type Jid } from './api'
+  import { leaveGroup, logout, reconnect, setArchived, setPinned, type Chat, type Jid } from './api'
   import Avatar from './Avatar.svelte'
-  import { attempt } from './session.svelte'
+  import CleanUp from './CleanUp.svelte'
+  import { job } from './job.svelte'
+  import Menu, { type Item } from './Menu.svelte'
+  import Question from './Question.svelte'
+  import { attempt, session } from './session.svelte'
   import { listTime } from './time'
 
   interface Props {
+    /** The chats to list. */
     chats: Chat[]
+    all: Chat[]
+    /** Whether the archived chats are listed. */
+    archive: boolean
     open: Jid | null
     filter: string
     /** Why the app is offline, if it is. */
     offline: string | null
     onopen: (chat: Jid) => void
   }
-  let { chats, open, filter = $bindable(), offline, onopen }: Props = $props()
+  let { chats, all, archive = $bindable(), open, filter = $bindable(), offline, onopen }: Props = $props()
 
   let field: HTMLInputElement
   let list = $state<VList<Chat>>()
-  let question = $state<HTMLDialogElement>()
+  let menu = $state<Menu>()
+  let question = $state<Question>()
+  let cleanUp = $state<CleanUp>()
+
+  const archived = $derived(all.filter((c) => c.archived).length)
 
   export function focusFilter() {
     field.focus()
@@ -27,9 +39,45 @@
     list?.scrollToIndex(index, { align: 'nearest' })
   }
 
+  function pin(chat: Chat) {
+    if (!chat.pinned && all.filter((c) => c.pinned).length >= 3) session.complain('WhatsApp allows three pinned chats. Unpin one first.')
+    else attempt('Could not change the pin', () => setPinned(chat.jid, !chat.pinned))
+  }
+
+  function chatMenu(e: MouseEvent, chat: Chat) {
+    const items: Item[] = []
+    if (!chat.archived) items.push({ label: chat.pinned ? 'Unpin' : 'Pin', act: () => pin(chat) })
+    items.push({
+      label: chat.archived ? 'Take out of the archive' : 'Archive',
+      act: () => attempt('Could not change the archive', () => setArchived(chat.jid, !chat.archived)),
+    })
+    if (chat.is_group && !chat.left) items.push({ label: 'Leave group…', act: () => leave(chat) })
+    menu?.show(e, items)
+  }
+
+  function leave(chat: Chat) {
+    question?.ask({
+      title: `Leave “${chat.name}”?`,
+      text: 'You stop getting its messages, and other members can see that you left. Somebody has to add you again if you change your mind.',
+      action: 'Leave group',
+      act: () => attempt('Could not leave the group', () => leaveGroup(chat.jid)),
+    })
+  }
+
   function unlink() {
-    question?.close()
-    attempt('Could not unlink', logout)
+    question?.ask({
+      title: 'Unlink this PC?',
+      text: 'New messages stop arriving here until you scan a QR code again. The messages already on this PC stay.',
+      action: 'Unlink',
+      act: () => attempt('Could not unlink', logout),
+    })
+  }
+
+  function mainMenu(e: MouseEvent) {
+    menu?.show(e, [
+      { label: 'Clean up old chats…', act: () => cleanUp?.show() },
+      { label: 'Unlink this PC…', act: unlink },
+    ])
   }
 </script>
 
@@ -44,9 +92,9 @@
       spellcheck="false"
       onkeydown={(e) => e.key === 'Enter' && chats[0] && onopen(chats[0].jid)}
     />
-    <button class="icon" title="Unlink this PC" aria-label="Unlink this PC" onclick={() => question?.showModal()}>
-      <svg viewBox="0 0 24 24" width="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-        <path d="M14 4H6v16h8M11 12h9m-3.5-3.5L20 12l-3.5 3.5" />
+    <button class="icon" title="Menu" aria-label="Menu" aria-haspopup="menu" onclick={mainMenu}>
+      <svg viewBox="0 0 24 24" width="20" fill="currentColor">
+        <circle cx="12" cy="5" r="1.9" /><circle cx="12" cy="12" r="1.9" /><circle cx="12" cy="19" r="1.9" />
       </svg>
     </button>
   </header>
@@ -58,11 +106,34 @@
     </div>
   {/if}
 
+  {#if job.task}
+    <button class="fold" onclick={() => cleanUp?.show()}>
+      {job.task === 'archive' ? 'Archiving' : 'Leaving groups'}: {job.done} of {job.total}
+    </button>
+  {/if}
+
+  {#if archived && !filter}
+    <button class="fold" aria-expanded={archive} onclick={() => (archive = !archive)}>
+      {#if archive}
+        <svg viewBox="0 0 24 24" width="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M19 12H5m6-6-6 6 6 6" />
+        </svg>
+        Back to all chats
+      {:else}
+        <svg viewBox="0 0 24 24" width="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M4 4.5h16v4H4zM5.5 8.5v11h13v-11M10 12.5h4" />
+        </svg>
+        Archived
+        <span class="count">{archived}</span>
+      {/if}
+    </button>
+  {/if}
+
   <div class="list">
     {#if chats.length}
       <VList bind:this={list} data={chats} getKey={(c) => c.jid} itemSize={68}>
         {#snippet children(chat)}
-          <button class="chat" class:open={chat.jid === open} aria-current={chat.jid === open} onclick={() => onopen(chat.jid)}>
+          <button class="chat" class:open={chat.jid === open} aria-current={chat.jid === open} onclick={() => onopen(chat.jid)} oncontextmenu={(e) => chatMenu(e, chat)}>
             <Avatar jid={chat.jid} name={chat.name} group={chat.is_group} />
             <span class="name clip">{chat.name}</span>
             <time class:unread={chat.unread}>{listTime(chat.last_ts)}</time>
@@ -71,6 +142,11 @@
               {#if chat.muted}
                 <svg viewBox="0 0 24 24" width="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" role="img" aria-label="Muted">
                   <path d="M6.5 8.5V14L5 16.5h11.5M9 5.7A5.5 5.5 0 0 1 17.5 10v3.5M10.5 19.5a1.7 1.7 0 0 0 3 0M4 4l16 16" />
+                </svg>
+              {/if}
+              {#if chat.pinned}
+                <svg viewBox="0 0 24 24" width="15" fill="currentColor" role="img" aria-label="Pinned">
+                  <path d="M8 3h8v2l-1 1v5l3 3v2h-5v5l-1 2-1-2v-5H6v-2l3-3V6L8 5z" />
                 </svg>
               {/if}
               {#if chat.unread}
@@ -88,14 +164,9 @@
   </div>
 </nav>
 
-<dialog bind:this={question} aria-labelledby="unlink-title">
-  <h2 id="unlink-title">Unlink this PC?</h2>
-  <p>New messages stop arriving here until you scan a QR code again. The messages already on this PC stay.</p>
-  <footer>
-    <button onclick={() => question?.close()}>Cancel</button>
-    <button class="primary" onclick={unlink}>Unlink</button>
-  </footer>
-</dialog>
+<Menu bind:this={menu} />
+<Question bind:this={question} />
+<CleanUp bind:this={cleanUp} chats={all} />
 
 <style>
   nav {
@@ -142,6 +213,25 @@
   .offline button {
     font-weight: 600;
     text-decoration: underline;
+  }
+  .fold {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    flex: none;
+    height: 40px;
+    padding: 0 18px;
+    color: var(--quiet);
+    font-family: var(--name-font);
+  }
+  .fold:hover {
+    background: var(--hover);
+  }
+  .fold:focus-visible {
+    outline-offset: -3px;
+  }
+  .count {
+    margin-left: auto;
   }
   .list {
     flex: 1;
@@ -215,29 +305,5 @@
     background: var(--shelf);
     color: var(--ink);
     box-shadow: none;
-  }
-  dialog {
-    width: 380px;
-    padding: 24px;
-    border: 0;
-    border-radius: 14px;
-    background: var(--door);
-    color: var(--ink);
-  }
-  dialog::backdrop {
-    background: rgb(5 20 20 / 0.45);
-  }
-  h2 {
-    margin: 0;
-    font: 600 20px var(--name-font);
-  }
-  dialog p {
-    color: var(--quiet);
-  }
-  footer {
-    display: flex;
-    align-items: center;
-    justify-content: end;
-    gap: 20px;
   }
 </style>

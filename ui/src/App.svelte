@@ -7,6 +7,7 @@
   import { Conversation } from './lib/conversation.svelte'
   import ConversationView from './lib/ConversationView.svelte'
   import QrScreen from './lib/QrScreen.svelte'
+  import { loadPicture } from './lib/pictures.svelte'
   import { attempt, session } from './lib/session.svelte'
 
   type Status = Extract<UiEvent, { type: 'qr' | 'connection' | 'logged_out' }>
@@ -14,6 +15,8 @@
   let status = $state<Status | null>(null)
   let chats = $state.raw<Chat[]>([])
   let filter = $state('')
+  /** Whether the archived chats are listed instead of the others. */
+  let archive = $state(false)
   let open = $state.raw<Conversation | null>(null)
   let drafts = $state<Record<Jid, Draft>>({})
   /** The message picked with the keyboard to reply to. */
@@ -27,7 +30,11 @@
 
   const shown = $derived.by(() => {
     const wanted = plain(filter).trim()
-    return wanted ? chats.filter((c) => plain(c.name).includes(wanted)) : chats
+    return wanted ? chats.filter((c) => plain(c.name).includes(wanted)) : chats.filter((c) => c.archived === archive)
+  })
+  // The last archived chat may have been taken out.
+  $effect(() => {
+    if (archive && !chats.some((c) => c.archived)) archive = false
   })
   const chat = $derived(open && chats.find((c) => c.jid === open!.chat))
   const draft = $derived(open && drafts[open.chat])
@@ -66,6 +73,9 @@
         break
       case 'message_updated':
         if (event.data.chat === open?.chat) open.update(event.data.id)
+        break
+      case 'picture_changed':
+        loadPicture(event.data)
         break
       case 'qr':
       case 'connection':
@@ -173,8 +183,9 @@
     const stops = [
       onEvent(handle),
       getCurrentWebview().onDragDropEvent(({ payload }) => {
-        dropping = !!draft && (payload.type === 'enter' || payload.type === 'over')
-        if (payload.type !== 'drop' || !draft) return
+        const writable = !!draft && !chat?.left
+        dropping = writable && (payload.type === 'enter' || payload.type === 'over')
+        if (payload.type !== 'drop' || !writable) return
         draft.files.push(...payload.paths.map(attached))
         composer?.focus()
       }),
@@ -198,7 +209,7 @@
   />
 {:else}
   <div class="app">
-    <ChatList bind:this={list} bind:filter chats={shown} open={open?.chat ?? null} offline={offline?.reason ?? null} onopen={openJid} />
+    <ChatList bind:this={list} bind:filter bind:archive chats={shown} all={chats} open={open?.chat ?? null} offline={offline?.reason ?? null} onopen={openJid} />
     <main>
       {#if open && chat && draft}
         {#key open}
@@ -210,7 +221,11 @@
             onreply={quote}
             onview={(src) => (photo = src)}
           />
-          <Composer bind:this={composer} chat={chat.jid} {draft} picking={!!picked} onsent={() => view?.toBottom()} />
+          {#if chat.left}
+            <p class="gone">You are no longer in this group.</p>
+          {:else}
+            <Composer bind:this={composer} chat={chat.jid} {draft} picking={!!picked} onsent={() => view?.toBottom()} />
+          {/if}
         {/key}
         {#if dropping}<div class="drop">Drop files to attach them</div>{/if}
       {:else}
@@ -244,6 +259,14 @@
   .empty {
     margin: auto;
     color: var(--quiet);
+  }
+  .gone {
+    margin: 0;
+    padding: 18px;
+    border-top: 1px solid var(--shelf);
+    background: var(--door);
+    color: var(--quiet);
+    text-align: center;
   }
   .drop {
     position: absolute;
