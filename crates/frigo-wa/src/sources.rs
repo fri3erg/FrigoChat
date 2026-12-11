@@ -59,34 +59,56 @@ pub fn available_stickers(
     db: &Connection,
     now: i64,
 ) -> Result<HashMap<String, Vec<StickerMessage>>> {
-    let mut found: HashMap<String, Vec<StickerMessage>> = HashMap::new();
     let decode = |payload: Vec<u8>| -> Result<wa::Message> {
         Ok(whatsapp_rust::waproto::codec::message_decode(
             &crypto::unprotect(&payload)?,
         )?)
     };
+    // The user's own entry, and the ways found so far.
+    let mut found: HashMap<String, (Option<StickerMessage>, Vec<StickerMessage>)> = HashMap::new();
     let mut listed = db.prepare("SELECT hash, payload FROM stickers")?;
     for row in listed.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))? {
         let (hash, payload) = row?;
-        let sticker = map::available_sticker(&decode(payload)?, now);
-        found.insert(hash, sticker.into_iter().collect());
+        let message = decode(payload)?;
+        let ways = map::available_sticker(&message, now).map(map::unchecked);
+        let own = map::sticker(message.get_base_message()).cloned();
+        found.insert(hash, (own, ways.into_iter().collect()));
     }
     let mut sent = db.prepare(
-        "SELECT s.payload FROM messages m JOIN message_source s ON s.chat = m.chat AND s.id = m.id
+        "SELECT s.payload, s.from_me FROM messages m
+         JOIN message_source s ON s.chat = m.chat AND s.id = m.id
          WHERE m.kind = ?1 AND s.payload IS NOT NULL ORDER BY m.ts DESC",
     )?;
     let kind = serde_json::to_string(&MessageKind::Sticker)?;
-    for payload in sent.query_map([kind], |r| r.get(0))? {
-        let message = decode(payload?)?;
-        let hash = map::sticker(message.get_base_message())
-            .and_then(|s| s.file_sha256.as_ref())
-            .map(|hash| BASE64_STANDARD.encode(hash));
-        if let Some(ways) = hash.and_then(|hash| found.get_mut(&hash)) {
-            ways.extend(map::available_sticker(&message, now));
-        }
+    for row in sent.query_map([kind], |r| Ok((r.get(0)?, r.get(1)?)))? {
+        let (payload, from_me): (_, bool) = row?;
+        let message = decode(payload)?;
+        let Some(sticker) = map::available_sticker(&message, now) else {
+            continue;
+        };
+        let hash = sticker
+            .file_sha256
+            .as_ref()
+            .map(|h| BASE64_STANDARD.encode(h));
+        let Some((own, ways)) = hash.and_then(|hash| found.get_mut(&hash)) else {
+            continue;
+        };
+        let same_file = own.as_ref().is_some_and(|own| {
+            own.media_key == sticker.media_key && own.file_enc_sha256 == sticker.file_enc_sha256
+        });
+        // Anybody can send a picture that claims to be one of the user's stickers, so from others the
+        // picture itself must match.
+        ways.push(if from_me || same_file {
+            map::unchecked(sticker)
+        } else {
+            sticker.clone()
+        });
     }
-    found.retain(|_, ways| !ways.is_empty());
-    Ok(found)
+    Ok(found
+        .into_iter()
+        .map(|(hash, (_, ways))| (hash, ways))
+        .filter(|(_, ways)| !ways.is_empty())
+        .collect())
 }
 
 /// The newest message of a chat and its time, without its content.
@@ -300,56 +322,62 @@ mod tests {
     fn an_expired_sticker_is_found_in_a_message() {
         let dir = tempfile::tempdir().unwrap();
         let mut db = frigo_core::db::open(&dir.path().join("t.db")).unwrap();
-        let payload = |hash: u8, path: &str| {
+        let payload = |hash: u8, key: u8, path: &str| {
             let mut m = wa::Message::default();
             let s = m.sticker_message.get_or_insert_default();
             s.file_sha256 = Some(vec![hash].into());
-            s.file_enc_sha256 = Some(vec![9].into());
-            s.media_key = Some(vec![9].into());
+            s.file_enc_sha256 = Some(vec![key].into());
+            s.media_key = Some(vec![key].into());
             s.direct_path = Some(path.into());
             crate::convert::payload(&m).unwrap()
         };
         let name = |hash: u8| BASE64_STANDARD.encode([hash]);
+        let chat = Jid("391@s.whatsapp.net".into());
         let listed = |hash, path| StickerSource {
             hash: name(hash),
-            payload: payload(hash, path),
+            payload: payload(hash, 9, path),
             favorite: Some(true),
             last_used: 0,
         };
-        let stickers = [
-            listed(1, "/old?oe=1"),
-            listed(2, "/old?oe=1"),
-            listed(3, "/good"),
-        ];
+        let stickers = [1, 2, 3, 4].map(|hash| listed(hash, "/old?oe=1"));
         put_stickers(&mut db, &stickers).unwrap();
-        let chat = Jid("391@s.whatsapp.net".into());
-        put_all(
-            &mut db,
-            &[Source {
+        put_stickers(&mut db, &[listed(5, "/good")]).unwrap();
+        for (hash, key, from_me) in [(1, 7, true), (2, 7, false), (3, 9, false)] {
+            let source = Source {
                 chat: chat.clone(),
-                id: "m".into(),
+                id: hash.to_string(),
                 raw_chat: chat.0.clone(),
                 raw_sender: chat.0.clone(),
-                from_me: false,
-                payload: Some(payload(1, "/new")),
-            }],
-        )
-        .unwrap();
-        db.execute(
-            "INSERT INTO messages (chat, id, sender, from_me, ts, kind, status)
-             VALUES (?1, 'm', ?1, 0, 5, '{\"type\":\"sticker\"}', 2)",
-            [&chat.0],
-        )
-        .unwrap();
+                from_me,
+                payload: Some(payload(hash, key, "/new")),
+            };
+            put_all(&mut db, &[source]).unwrap();
+            db.execute(
+                "INSERT INTO messages (chat, id, sender, from_me, ts, kind, status)
+                 VALUES (?1, ?2, ?1, ?3, 5, '{\"type\":\"sticker\"}', 2)",
+                (&chat.0, hash.to_string(), from_me),
+            )
+            .unwrap();
+        }
 
         let found = available_stickers(&db, 100).unwrap();
-        let path = |hash| {
-            found
-                .get(&name(hash))
-                .map(|ways| ways[0].direct_path.as_deref())
+        // Where from, and whether the picture itself is checked.
+        let way = |hash| {
+            let way = &found.get(&name(hash))?[0];
+            Some((way.direct_path.clone().unwrap(), way.file_sha256.is_some()))
         };
-        assert_eq!(path(1), Some(Some("/new")));
-        assert_eq!(path(2), None);
-        assert_eq!(path(3), Some(Some("/good")));
+        assert_eq!(way(1), Some(("/new".into(), false)), "sent by the user");
+        assert_eq!(
+            way(2),
+            Some(("/new".into(), true)),
+            "anybody can claim to send this sticker"
+        );
+        assert_eq!(way(3), Some(("/new".into(), false)), "the very same file");
+        assert_eq!(way(4), None);
+        assert_eq!(
+            way(5),
+            Some(("/good".into(), false)),
+            "from the user's list"
+        );
     }
 }

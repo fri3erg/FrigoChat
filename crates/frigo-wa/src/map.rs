@@ -117,16 +117,17 @@ pub fn downloadable(msg: &wa::Message) -> Option<&dyn Downloadable> {
         .map(|d| d as &dyn Downloadable)
 }
 
-/// The sticker of a message, ready to be downloaded, unless its link has expired.
-pub fn available_sticker(msg: &wa::Message, now: i64) -> Option<wa::message::StickerMessage> {
+/// The sticker of a message, unless its link is missing or has expired.
+pub fn available_sticker(msg: &wa::Message, now: i64) -> Option<&wa::message::StickerMessage> {
     let found = sticker(msg.get_base_message())?;
     let path = found.direct_path.as_deref()?;
     let complete = found.media_key.is_some() && found.file_enc_sha256.is_some();
-    (complete && !has_expired(path, now)).then(|| unchecked(found))
+    (complete && !has_expired(path, now)).then_some(found)
 }
 
 /// The sticker without the checksum of its picture: WhatsApp often lists one of another version of the file,
 /// and the library then refuses it. What arrives is still checked with the key and the encrypted checksum.
+/// Only where the sender's word is enough for what the picture is.
 pub fn unchecked(sticker: &wa::message::StickerMessage) -> wa::message::StickerMessage {
     let mut sticker = sticker.clone();
     sticker.file_sha256 = None;
@@ -361,7 +362,7 @@ mod tests {
                 s.file_sha256 = Some(vec![3; 32].into());
                 s.direct_path = path.map(Into::into);
             });
-            available_sticker(&m, 0x1000)
+            available_sticker(&m, 0x1000).map(unchecked)
         };
         assert!(with_path(None).is_none());
         assert!(with_path(Some("/v/a.enc?ccb=1&oe=FFF&_nc_sid=1")).is_none());
