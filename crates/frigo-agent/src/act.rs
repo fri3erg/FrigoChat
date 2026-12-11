@@ -13,7 +13,7 @@ use frigo_core::unix_now;
 use serde::{Deserialize, Serialize};
 use tokio::time::Instant;
 
-use crate::{Agent, Draft};
+use crate::{Agent, Draft, show};
 
 const SENDS_A_DAY: u32 = 30;
 const MOST_FILES: usize = 10;
@@ -114,7 +114,7 @@ impl Agent {
 
     /// Returns the result for the log, and the answer for the assistant.
     async fn send_now(&self, draft: &Draft) -> (&'static str, String) {
-        let name = &draft.name;
+        let name = show::name(&draft.name);
         let not_sent = |why: &str| {
             let answer = format!("Not sent: {why}. Nothing else was tried.");
             (NOT_SENT, answer)
@@ -189,7 +189,7 @@ impl Agent {
     ) -> Result<String> {
         let chat = self.chat_of(chat)?;
         let draft = self.prepare(&chat, text, files, reply_to).await?;
-        let (name, detail) = (chat.name, about(&draft));
+        let (name, detail) = (show::name(&chat.name), about(&draft));
         let (result, answer) = if self.desk.draft(draft).await? {
             let answer = format!(
                 "Drafted for \"{name}\" in FrigoChat. It is not sent: the user checks it and sends it there."
@@ -245,7 +245,7 @@ impl Agent {
         );
         let now = now.join(", ");
         self.log("change_chat", Some(&chat.jid), now.clone(), "done");
-        Ok(format!("\"{}\" is now {now}.", chat.name))
+        Ok(format!("\"{}\" is now {now}.", show::name(&chat.name)))
     }
 
     /// Checks everything before anything is done, so that nobody gets half of it.

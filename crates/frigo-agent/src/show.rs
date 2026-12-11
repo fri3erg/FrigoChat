@@ -9,6 +9,7 @@ use unicode_normalization::char::is_combining_mark;
 use crate::refs::Refs;
 
 const QUOTED_CHARS: usize = 60;
+const NAME_CHARS: usize = 100;
 
 /// Without accents and capitals, so "jose" finds "José".
 pub fn plain(text: &str) -> String {
@@ -35,7 +36,7 @@ pub fn chat(chat: &Chat) -> String {
     let mut line = format!(
         "{} | {} | {kind} | last message {}",
         Refs::chat(&chat.jid),
-        one_line(&chat.name),
+        name(&chat.name),
         time(chat.last_ts)
     );
     if chat.unread > 0 {
@@ -56,9 +57,9 @@ pub fn chat(chat: &Chat) -> String {
 
 pub fn message(refs: &Refs, view: &MessageView) -> String {
     let m = &view.message;
-    let who = |from_me: bool, name: &str| match from_me {
+    let who = |from_me: bool, sender: &str| match from_me {
         true => "You".to_string(),
-        false => one_line(name),
+        false => name(sender),
     };
     let mut line = format!(
         "{} {} {}",
@@ -98,6 +99,17 @@ pub fn message(refs: &Refs, view: &MessageView) -> String {
         _ => {}
     }
     line
+}
+
+/// The name of a person, group or chat. Others choose many of them, so none may look like another part of the answer.
+pub fn name(name: &str) -> String {
+    let letters = name.chars().map(|c| match c {
+        '"' => '\'',
+        '|' => '/',
+        c if c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') => ' ',
+        c => c,
+    });
+    letters.take(NAME_CHARS).collect()
 }
 
 /// Keeps a message on its line, so that its text can't look like another message.
