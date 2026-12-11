@@ -4,6 +4,7 @@ import { test } from 'node:test'
 import type { Chat } from '../src/lib/api.ts'
 import { oldChats, silentGroups } from '../src/lib/cleanup.ts'
 import { searchEmojis, type Group } from '../src/lib/emojis.ts'
+import { excerpt } from '../src/lib/excerpt.ts'
 import { mergeNewest } from '../src/lib/merge.ts'
 import { isOnlyEmoji, parse } from '../src/lib/text.ts'
 import { dayLabel, listTime } from '../src/lib/time.ts'
@@ -103,4 +104,14 @@ test('emojis are found by name, in English and Italian', () => {
   assert.deepEqual(find('qqqq'), [])
   const all = groups.flatMap((g) => g.emojis.map((e) => e[0]))
   assert.equal(new Set(all).size, all.length)
+})
+
+test('the part of a message around what was searched for', () => {
+  const show = (text: string, search: string) => excerpt(text, search).map((p) => (p.hit ? `[${p.text}]` : p.text)).join('')
+  assert.equal(show('Perché non vieni?', 'perche'), '[Perché] non vieni?')
+  assert.equal(show('il frigo e\nil frigorifero', 'frig'), 'il [frigo] e il [frigorifero]')
+  const long = `${'parola '.repeat(30)}ecco la bolletta della luce`
+  assert.equal(show(long, 'boll lu'), '…parola ecco la [bolletta] della [luce]')
+  assert.equal(show(`${'x'.repeat(60)} qui`, 'qui'), '…[qui]')
+  assert.equal(show('niente', 'altro'), 'niente')
 })

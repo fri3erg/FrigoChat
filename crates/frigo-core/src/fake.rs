@@ -20,6 +20,8 @@ pub struct FakeWaClient {
     pub connects: AtomicU32,
     /// How often a profile picture was asked for. Everybody has the picture with id "1".
     pub pictures: AtomicU32,
+    /// Hashes of the stickers that can be downloaded.
+    pub stickers: Vec<String>,
     pub sticker_downloads: AtomicU32,
     ids: AtomicU32,
     pub fail_sends: bool,
@@ -34,6 +36,7 @@ impl FakeWaClient {
             read: Mutex::default(),
             connects: AtomicU32::new(0),
             pictures: AtomicU32::new(0),
+            stickers: Vec::new(),
             sticker_downloads: AtomicU32::new(0),
             ids: AtomicU32::new(0),
             fail_sends: false,
@@ -98,6 +101,10 @@ impl WaClient for FakeWaClient {
         _quoted: Option<&str>,
     ) -> Result<()> {
         self.record(chat, format!("sticker {}", path.display()))
+    }
+
+    async fn available_stickers(&self) -> Result<Vec<String>> {
+        Ok(self.stickers.clone())
     }
 
     async fn download_sticker(&self, _hash: &str, dest: &Path) -> Result<()> {

@@ -48,6 +48,16 @@
       await new Promise(requestAnimationFrame)
     }
   }
+  /** Brings a message to the middle. Goes there a few times, because sizes are known only once drawn. */
+  export async function center(id: string) {
+    for (let i = 0; i < 4; i++) {
+      await tick()
+      const index = rows.findIndex((r) => r.message.id === id)
+      if (index >= 0) list?.scrollToIndex(index, { align: 'center' })
+      await new Promise(requestAnimationFrame)
+      await new Promise(requestAnimationFrame)
+    }
+  }
   export function reveal(id: string) {
     const index = rows.findIndex((r) => r.message.id === id)
     if (index >= 0) list?.scrollToIndex(index, { align: 'nearest' })

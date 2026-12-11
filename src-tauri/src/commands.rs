@@ -9,6 +9,7 @@ use frigo_core::media;
 use frigo_core::model::{Chat, Jid};
 use frigo_core::sync::UiEvent;
 use frigo_runtime::Runtime;
+use serde::Serialize;
 use tauri::State;
 use tauri::ipc::{InvokeBody, Request};
 
@@ -54,6 +55,11 @@ pub async fn get_messages(
     limit: u32,
 ) -> Answer<Vec<MessageView>> {
     answer(app.messages(&chat, before_ts, limit))
+}
+
+#[tauri::command]
+pub async fn search_messages(app: App<'_>, query: String, limit: u32) -> Answer<Vec<MessageView>> {
+    answer(app.search(&query, limit))
 }
 
 #[tauri::command]
@@ -175,9 +181,26 @@ pub async fn leave_group(app: App<'_>, group: Jid) -> Answer<()> {
     answer(app.leave_group(&group).await)
 }
 
+#[derive(Serialize)]
+pub struct Stickers {
+    stickers: Vec<Sticker>,
+    /// More may come in a moment.
+    fetching: bool,
+}
+
 #[tauri::command]
-pub async fn list_stickers(app: App<'_>) -> Answer<Vec<Sticker>> {
-    answer(app.stickers())
+pub async fn list_stickers(app: App<'_>) -> Answer<Stickers> {
+    Ok(Stickers {
+        stickers: answer(app.stickers())?,
+        fetching: app.is_fetching_stickers(),
+    })
+}
+
+/// Some may be available again, after somebody sent them in a chat.
+#[tauri::command]
+pub async fn fetch_stickers(app: App<'_>) -> Answer<()> {
+    app.fetch_stickers();
+    Ok(())
 }
 
 #[tauri::command]

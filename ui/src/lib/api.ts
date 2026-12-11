@@ -24,6 +24,8 @@ export interface Sticker {
   favorite: boolean
   /** Unix seconds; 0 if never. */
   last_used: number
+  /** Missing until it is downloaded. */
+  local_path: string | null
 }
 
 export type MessageKind =
@@ -68,6 +70,7 @@ export type UiEvent =
   | { type: 'qr'; data: string }
   | { type: 'connection'; data: { state: 'connected' } | { state: 'disconnected'; reason: string; retry: boolean } }
   | { type: 'picture_changed'; data: Jid }
+  | { type: 'stickers_changed' }
   | { type: 'logged_out' }
   | { type: 'notify'; data: { chat: Jid; title: string; body: string } }
 
@@ -86,6 +89,9 @@ export const logout = () => invoke<void>('logout')
 export const listChats = () => invoke<Chat[]>('list_chats')
 export const getMessages = (chat: Jid, beforeTs: number | null, limit: number) =>
   invoke<MessageView[]>('get_messages', { chat, beforeTs, limit })
+/** Messages of any chat with these words, newest first. */
+export const searchMessages = (query: string, limit: number) =>
+  invoke<MessageView[]>('search_messages', { query, limit })
 export const getMessage = (chat: Jid, id: string) => invoke<MessageView | null>('get_message', { chat, id })
 export const openChat = (chat: Jid) => invoke<void>('open_chat', { chat })
 export const closeChat = () => invoke<void>('close_chat')
@@ -107,7 +113,10 @@ export const setArchived = (chat: Jid, archived: boolean) => invoke<void>('set_a
 export const leaveGroup = (group: Jid) => invoke<void>('leave_group', { group })
 /** The file of a profile picture, or null if there is none or it can't be had now. */
 export const getPicture = (jid: Jid) => invoke<string | null>('get_picture', { jid })
-export const listStickers = () => invoke<Sticker[]>('list_stickers')
+/** `fetching`: more may come in a moment. */
+export const listStickers = () => invoke<{ stickers: Sticker[]; fetching: boolean }>('list_stickers')
+/** Looks again for the ones that are missing. */
+export const fetchStickers = () => invoke<void>('fetch_stickers')
 /** The file of a sticker, downloading it first if needed. */
 export const getSticker = (hash: string) => invoke<string>('get_sticker', { hash })
 export const sendSticker = (chat: Jid, hash: string, quoted: string | null) =>

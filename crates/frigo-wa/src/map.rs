@@ -117,6 +117,30 @@ pub fn downloadable(msg: &wa::Message) -> Option<&dyn Downloadable> {
         .map(|d| d as &dyn Downloadable)
 }
 
+/// The sticker of a message, ready to be downloaded, unless its link has expired.
+pub fn available_sticker(msg: &wa::Message, now: i64) -> Option<wa::message::StickerMessage> {
+    let found = sticker(msg.get_base_message())?;
+    let path = found.direct_path.as_deref()?;
+    let complete = found.media_key.is_some() && found.file_enc_sha256.is_some();
+    (complete && !has_expired(path, now)).then(|| unchecked(found))
+}
+
+/// The sticker without the checksum of its picture: WhatsApp often lists one of another version of the file,
+/// and the library then refuses it. What arrives is still checked with the key and the encrypted checksum.
+pub fn unchecked(sticker: &wa::message::StickerMessage) -> wa::message::StickerMessage {
+    let mut sticker = sticker.clone();
+    sticker.file_sha256 = None;
+    sticker
+}
+
+/// Links say until when they work: `oe` is a time in hexadecimal Unix seconds.
+fn has_expired(path: &str, now: i64) -> bool {
+    path.split(['?', '&'])
+        .find_map(|part| part.strip_prefix("oe="))
+        .and_then(|hex| i64::from_str_radix(hex, 16).ok())
+        .is_some_and(|until| until < now)
+}
+
 /// Id of the message this one replies to.
 pub fn quoted_id(msg: &wa::Message) -> Option<String> {
     let m = msg.get_base_message();
@@ -171,7 +195,7 @@ fn video(m: &wa::Message) -> Option<&wa::message::VideoMessage> {
 }
 
 /// Lottie stickers are vector animations that a browser cannot show, so they stay unsupported.
-fn sticker(m: &wa::Message) -> Option<&wa::message::StickerMessage> {
+pub fn sticker(m: &wa::Message) -> Option<&wa::message::StickerMessage> {
     m.sticker_message
         .as_option()
         .filter(|s| s.is_lottie != Some(true))
@@ -325,6 +349,26 @@ mod tests {
         assert!(is_content(&sticker));
         assert!(is_content(&order));
         assert!(is_content(&audio(true)));
+    }
+
+    #[test]
+    fn stickers_with_an_expired_or_missing_link_are_not_available() {
+        let with_path = |path: Option<&str>| {
+            let m = msg(|m| {
+                let s = m.sticker_message.get_or_insert_default();
+                s.media_key = Some(vec![1; 32].into());
+                s.file_enc_sha256 = Some(vec![2; 32].into());
+                s.file_sha256 = Some(vec![3; 32].into());
+                s.direct_path = path.map(Into::into);
+            });
+            available_sticker(&m, 0x1000)
+        };
+        assert!(with_path(None).is_none());
+        assert!(with_path(Some("/v/a.enc?ccb=1&oe=FFF&_nc_sid=1")).is_none());
+        assert!(with_path(Some("/v/a.enc?ccb=1")).is_some());
+        let good = with_path(Some("/v/a.enc?ccb=1&oe=1001")).unwrap();
+        assert_eq!(good.file_sha256, None);
+        assert!(good.file_enc_sha256.is_some());
     }
 
     #[test]

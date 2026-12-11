@@ -3,6 +3,7 @@
 
 use std::collections::{HashSet, VecDeque};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -10,7 +11,7 @@ use anyhow::{Context, Result, bail, ensure};
 use frigo_core::db::pictures::{self, Known};
 use frigo_core::db::stickers::{self, Sticker};
 use frigo_core::db::views::{self, MessageView};
-use frigo_core::db::{self, chats, emojis, messages};
+use frigo_core::db::{self, chats, emojis, messages, search};
 use frigo_core::media::outgoing;
 use frigo_core::model::{Ack, Chat, Jid, MediaRef, MediaState, Message, MessageKind};
 use frigo_core::sync::{self, ConnState, UiEvent};
@@ -45,6 +46,7 @@ pub struct Runtime {
     downloading: Mutex<HashSet<(Jid, String)>>,
     download_slots: Semaphore,
     retry_now: Notify,
+    fetching_stickers: AtomicBool,
     /// Until when not to ask for pictures. Held while asking: one at a time.
     pictures_from: tokio::sync::Mutex<Option<Instant>>,
 }
@@ -85,6 +87,7 @@ impl Runtime {
             downloading: Mutex::default(),
             download_slots: Semaphore::new(PARALLEL_DOWNLOADS),
             retry_now: Notify::new(),
+            fetching_stickers: AtomicBool::new(false),
             pictures_from: tokio::sync::Mutex::default(),
         }))
     }
@@ -152,7 +155,11 @@ impl Runtime {
                 }
                 tokio::time::sleep(Duration::from_secs(1)).await;
             };
+            let connected = changes.contains(&UiEvent::Connection(ConnState::Connected));
             self.announce(changes);
+            if connected {
+                self.fetch_stickers();
+            }
         }
         retry
     }
@@ -235,6 +242,15 @@ impl Runtime {
         messages::get(&conn, chat, id)?
             .map(|m| views::view(&conn, m))
             .transpose()
+    }
+
+    /// Messages of any chat with these words, newest first.
+    pub fn search(&self, query: &str, limit: u32) -> Result<Vec<MessageView>> {
+        let conn = lock(&self.reader);
+        search::messages(&conn, query, limit)?
+            .into_iter()
+            .map(|m| views::view(&conn, m))
+            .collect()
     }
 
     pub fn unread(&self) -> Result<Vec<chats::Unread>> {
@@ -392,6 +408,45 @@ impl Runtime {
 
     pub fn stickers(&self) -> Result<Vec<Sticker>> {
         stickers::list(&lock(&self.reader))
+    }
+
+    /// Whether stickers are being fetched now.
+    pub fn is_fetching_stickers(&self) -> bool {
+        self.fetching_stickers.load(Ordering::SeqCst)
+    }
+
+    /// Fetches the stickers that are not here yet, one at a time, unless that is already going on.
+    pub fn fetch_stickers(self: &Arc<Self>) {
+        if !self.is_connected() || self.fetching_stickers.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let this = self.clone();
+        tokio::spawn(async move {
+            if let Err(e) = this.fetch_missing_stickers().await {
+                tracing::warn!("could not fetch the stickers: {e:#}");
+            }
+            this.fetching_stickers.store(false, Ordering::SeqCst);
+            (this.ui)(UiEvent::StickersChanged);
+        });
+    }
+
+    async fn fetch_missing_stickers(&self) -> Result<()> {
+        let mut missing: HashSet<String> = (self.stickers()?.into_iter())
+            .filter(|s| s.local_path.is_none())
+            .map(|s| s.hash)
+            .collect();
+        if missing.is_empty() {
+            return Ok(());
+        }
+        let available = self.client.available_stickers().await?;
+        missing.retain(|hash| available.contains(hash));
+        for hash in missing {
+            match self.sticker(&hash).await {
+                Ok(_) => (self.ui)(UiEvent::StickersChanged),
+                Err(e) => tracing::warn!("could not fetch a sticker: {e:#}"),
+            }
+        }
+        Ok(())
     }
 
     /// Returns the file of one of the user's stickers, fetching it if needed.
@@ -1251,5 +1306,25 @@ mod tests {
             })
             .unwrap();
         assert!(quiet(&app));
+    }
+
+    #[tokio::test]
+    async fn stickers_whatsapp_still_has_are_fetched_after_connecting() {
+        let mut fake = incoming(vec![]);
+        fake.stickers = vec!["a".into(), "not mine".into()];
+        let mut app = App::new(fake);
+        with_stickers(&app, &["a", "expired"]);
+
+        app.runtime
+            .announce(vec![UiEvent::Connection(ConnState::Connected)]);
+        app.runtime.fetch_stickers();
+        while app.runtime.is_fetching_stickers() {
+            app.until(|e| *e == UiEvent::StickersChanged).await;
+        }
+
+        let here = |s: &Sticker| (s.hash.clone(), s.local_path.is_some());
+        let all: Vec<_> = app.runtime.stickers().unwrap().iter().map(here).collect();
+        assert_eq!(all, [("a".into(), true), ("expired".into(), false)]);
+        assert_eq!(app.fake.sticker_downloads.load(Ordering::SeqCst), 1);
     }
 }

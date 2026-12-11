@@ -5,6 +5,7 @@ pub mod map;
 mod sources;
 pub mod store;
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -15,16 +16,18 @@ use async_trait::async_trait;
 use frigo_core::media::outgoing;
 use frigo_core::model::{Jid, Message, MessageKind};
 use frigo_core::wa::{Picture, WaClient, WaEvent};
-use frigo_core::{db, wa};
+use frigo_core::{db, unix_now, wa};
 use rusqlite::Connection;
 use tokio::sync::mpsc::Sender;
 use whatsapp_rust::RunCompletionReason;
 use whatsapp_rust::bot::{Bot, BotRunOutcome};
-use whatsapp_rust::download::MediaType;
+use whatsapp_rust::download::{Downloadable, MediaType};
 use whatsapp_rust::features::PresencePolicy;
 use whatsapp_rust::http::HttpRequest;
 use whatsapp_rust::media::{self, DocumentOptions, ImageOptions, VideoOptions};
-use whatsapp_rust::prelude::{ChannelEventHandler, Client, Event, MessageId, MessageRef};
+use whatsapp_rust::prelude::{
+    ChannelEventHandler, Client, Event, MessageExt, MessageId, MessageRef,
+};
 use whatsapp_rust::store::traits::ProtocolStore;
 use whatsapp_rust::types::events::DecryptFailMode;
 use whatsapp_rust::wacore::proto_helpers::build_quote_context_with_info;
@@ -56,6 +59,8 @@ pub struct WhatsAppRust {
 struct Shared {
     client: Mutex<Option<Arc<Client>>>,
     db: Mutex<Option<Connection>>,
+    /// The ways to download each of the user's stickers.
+    stickers: Mutex<HashMap<String, Vec<proto::message::StickerMessage>>>,
     running: AtomicBool,
     logging_out: AtomicBool,
 }
@@ -144,10 +149,7 @@ impl WhatsAppRust {
 }
 
 impl WhatsAppRust {
-    /// Fetches the file of a stored message.
-    async fn download(&self, payload: &[u8], dest: &Path) -> Result<()> {
-        let message = whatsapp_rust::waproto::codec::message_decode(payload)?;
-        let media = map::downloadable(&message).context("this message has no media")?;
+    async fn download(&self, media: &dyn Downloadable, dest: &Path) -> Result<()> {
         // Download beside the destination, so a half-finished file is never mistaken for the real one.
         let mut part = dest.as_os_str().to_owned();
         part.push(".part");
@@ -335,12 +337,39 @@ impl WaClient for WhatsAppRust {
             .source(&msg.chat, &msg.id)?
             .payload
             .context("this message has no media")?;
-        self.download(&payload, dest).await
+        let message = whatsapp_rust::waproto::codec::message_decode(&payload)?;
+        if let Some(sticker) = map::sticker(message.get_base_message()) {
+            return self.download(&map::unchecked(sticker), dest).await;
+        }
+        let media = map::downloadable(&message).context("this message has no media")?;
+        self.download(media, dest).await
+    }
+
+    async fn available_stickers(&self) -> Result<Vec<String>> {
+        let path = self.db_path.clone();
+        // Its own connection: this takes a while.
+        let found = tokio::task::spawn_blocking(move || {
+            sources::available_stickers(&db::open(&path)?, unix_now())
+        })
+        .await??;
+        let hashes = found.keys().cloned().collect();
+        *lock(&self.shared.stickers) = found;
+        Ok(hashes)
     }
 
     async fn download_sticker(&self, hash: &str, dest: &Path) -> Result<()> {
-        let payload = self.with_db(|db| sources::sticker(db, hash))?;
-        self.download(&payload, dest).await
+        if lock(&self.shared.stickers).is_empty() {
+            self.available_stickers().await?;
+        }
+        let ways = lock(&self.shared.stickers).get(hash).cloned();
+        let mut result = Err(anyhow!("WhatsApp no longer has this sticker"));
+        for sticker in ways.unwrap_or_default() {
+            result = self.download(&sticker, dest).await;
+            if result.is_ok() {
+                break;
+            }
+        }
+        result
     }
 
     async fn mark_read(&self, chat: &Jid, ids: &[String]) -> Result<()> {

@@ -1326,6 +1326,7 @@ dependencies = [
  "frigo-core",
  "frigo-runtime",
  "frigo-wa",
+ "serde",
  "tauri",
  "tauri-build",
  "tauri-plugin-dialog",

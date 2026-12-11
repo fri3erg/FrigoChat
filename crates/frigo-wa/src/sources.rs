@@ -1,13 +1,18 @@
 //! The `message_source` table.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use anyhow::Result;
+use base64::prelude::*;
 use frigo_core::model::{Jid, MessageKind};
 use frigo_core::{crypto, placeholder};
 use rusqlite::{Connection, OptionalExtension};
+use whatsapp_rust::prelude::MessageExt;
+use whatsapp_rust::waproto::whatsapp as wa;
+use whatsapp_rust::waproto::whatsapp::message::StickerMessage;
 
 use crate::convert::{Source, StickerSource};
+use crate::map;
 
 pub fn put_all(db: &mut Connection, sources: &[Source]) -> Result<()> {
     let tx = db.transaction()?;
@@ -48,14 +53,40 @@ pub fn put_stickers(db: &mut Connection, stickers: &[StickerSource]) -> Result<(
     Ok(tx.commit()?)
 }
 
-/// The stored sticker message, to download the file.
-pub fn sticker(db: &Connection, hash: &str) -> Result<Vec<u8>> {
-    let payload: Vec<u8> = db.query_row(
-        "SELECT payload FROM stickers WHERE hash = ?1",
-        [hash],
-        |r| r.get(0),
+/// For each of the user's stickers, every way to download it: as WhatsApp listed it, or from a message with the
+/// same sticker, newest first. The listed links are often old.
+pub fn available_stickers(
+    db: &Connection,
+    now: i64,
+) -> Result<HashMap<String, Vec<StickerMessage>>> {
+    let mut found: HashMap<String, Vec<StickerMessage>> = HashMap::new();
+    let decode = |payload: Vec<u8>| -> Result<wa::Message> {
+        Ok(whatsapp_rust::waproto::codec::message_decode(
+            &crypto::unprotect(&payload)?,
+        )?)
+    };
+    let mut listed = db.prepare("SELECT hash, payload FROM stickers")?;
+    for row in listed.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))? {
+        let (hash, payload) = row?;
+        let sticker = map::available_sticker(&decode(payload)?, now);
+        found.insert(hash, sticker.into_iter().collect());
+    }
+    let mut sent = db.prepare(
+        "SELECT s.payload FROM messages m JOIN message_source s ON s.chat = m.chat AND s.id = m.id
+         WHERE m.kind = ?1 AND s.payload IS NOT NULL ORDER BY m.ts DESC",
     )?;
-    crypto::unprotect(&payload)
+    let kind = serde_json::to_string(&MessageKind::Sticker)?;
+    for payload in sent.query_map([kind], |r| r.get(0))? {
+        let message = decode(payload?)?;
+        let hash = map::sticker(message.get_base_message())
+            .and_then(|s| s.file_sha256.as_ref())
+            .map(|hash| BASE64_STANDARD.encode(hash));
+        if let Some(ways) = hash.and_then(|hash| found.get_mut(&hash)) {
+            ways.extend(map::available_sticker(&message, now));
+        }
+    }
+    found.retain(|_, ways| !ways.is_empty());
+    Ok(found)
 }
 
 /// The newest message of a chat and its time, without its content.
@@ -263,5 +294,62 @@ mod tests {
             ]
         );
         assert_eq!(person, vec![batch("p@s.whatsapp.net", None, &["1", "2"])]);
+    }
+
+    #[test]
+    fn an_expired_sticker_is_found_in_a_message() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = frigo_core::db::open(&dir.path().join("t.db")).unwrap();
+        let payload = |hash: u8, path: &str| {
+            let mut m = wa::Message::default();
+            let s = m.sticker_message.get_or_insert_default();
+            s.file_sha256 = Some(vec![hash].into());
+            s.file_enc_sha256 = Some(vec![9].into());
+            s.media_key = Some(vec![9].into());
+            s.direct_path = Some(path.into());
+            crate::convert::payload(&m).unwrap()
+        };
+        let name = |hash: u8| BASE64_STANDARD.encode([hash]);
+        let listed = |hash, path| StickerSource {
+            hash: name(hash),
+            payload: payload(hash, path),
+            favorite: Some(true),
+            last_used: 0,
+        };
+        let stickers = [
+            listed(1, "/old?oe=1"),
+            listed(2, "/old?oe=1"),
+            listed(3, "/good"),
+        ];
+        put_stickers(&mut db, &stickers).unwrap();
+        let chat = Jid("391@s.whatsapp.net".into());
+        put_all(
+            &mut db,
+            &[Source {
+                chat: chat.clone(),
+                id: "m".into(),
+                raw_chat: chat.0.clone(),
+                raw_sender: chat.0.clone(),
+                from_me: false,
+                payload: Some(payload(1, "/new")),
+            }],
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO messages (chat, id, sender, from_me, ts, kind, status)
+             VALUES (?1, 'm', ?1, 0, 5, '{\"type\":\"sticker\"}', 2)",
+            [&chat.0],
+        )
+        .unwrap();
+
+        let found = available_stickers(&db, 100).unwrap();
+        let path = |hash| {
+            found
+                .get(&name(hash))
+                .map(|ways| ways[0].direct_path.as_deref())
+        };
+        assert_eq!(path(1), Some(Some("/new")));
+        assert_eq!(path(2), None);
+        assert_eq!(path(3), Some(Some("/good")));
     }
 }

@@ -41,16 +41,27 @@ export class Conversation {
     if (this.loadingOlder || this.reachedStart || !this.messages.length) return
     this.loadingOlder = true
     try {
-      await this.next(async () => {
-        const older = await getMessages(this.chat, this.messages[0].ts, PAGE)
-        this.reachedStart = older.length < PAGE
-        if (!older.length) return
-        this.grewAtTop = true
-        this.messages = [...older, ...this.messages]
-      })
+      await this.next(() => this.addOlder(PAGE))
     } finally {
       this.loadingOlder = false
     }
+  }
+
+  /** Loads everything back to a time, and a little more. */
+  async reach(ts: number) {
+    await this.next(async () => {
+      while (!this.reachedStart && this.messages.length && this.messages[0].ts > ts) await this.addOlder(1000)
+      if (this.messages[0]?.ts === ts) await this.addOlder(PAGE)
+    })
+  }
+
+  private async addOlder(count: number) {
+    if (this.reachedStart || !this.messages.length) return
+    const older = await getMessages(this.chat, this.messages[0].ts, count)
+    this.reachedStart = older.length < count
+    if (!older.length) return
+    this.grewAtTop = true
+    this.messages = [...older, ...this.messages]
   }
 
   async update(id: string) {

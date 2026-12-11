@@ -107,6 +107,8 @@ pub trait WaClient: Send + Sync {
         path: &Path,
         quoted: Option<&str>,
     ) -> Result<()>;
+    /// The user's stickers that WhatsApp still has.
+    async fn available_stickers(&self) -> Result<Vec<String>>;
     /// Fetches one of the user's stickers.
     async fn download_sticker(&self, hash: &str, dest: &Path) -> Result<()>;
     async fn download_media(&self, msg: &Message, dest: &Path) -> Result<()>;

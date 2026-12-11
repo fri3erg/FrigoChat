@@ -37,6 +37,9 @@
   let sending = $state(false)
   const ready = $derived(!sending && (!!draft.text.trim() || draft.files.length > 0))
 
+  export function refreshStickers() {
+    tray?.refresh()
+  }
   export function focus() {
     field.focus()
   }

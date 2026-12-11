@@ -4,6 +4,7 @@ pub mod emojis;
 pub mod kv;
 pub mod messages;
 pub mod pictures;
+pub mod search;
 pub mod stickers;
 pub mod views;
 
@@ -19,6 +20,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("v2_sync.sql"),
     include_str!("v3_chats.sql"),
     include_str!("v4_stickers.sql"),
+    include_str!("v5_search.sql"),
 ];
 
 /// Opens the database, creating or upgrading the schema as needed.

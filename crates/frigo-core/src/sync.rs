@@ -27,6 +27,7 @@ pub enum UiEvent {
     Connection(ConnState),
     LoggedOut,
     PictureChanged(Jid),
+    StickersChanged,
     Notify {
         chat: Jid,
         title: String,

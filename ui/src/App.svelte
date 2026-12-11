@@ -23,6 +23,8 @@
   let drafts = $state<Record<Jid, Draft>>({})
   /** The message picked with the keyboard to reply to. */
   let picked = $state<string | null>(null)
+  /** A message that was searched for, marked for a moment. */
+  let found = $state<string | null>(null)
   let photo = $state<string | null>(null)
   let dropping = $state(false)
 
@@ -72,6 +74,9 @@
       case 'message_updated':
         if (event.data.chat === open?.chat) open.update(event.data.id)
         break
+      case 'stickers_changed':
+        composer?.refreshStickers()
+        break
       case 'picture_changed':
         loadPicture(event.data)
         break
@@ -86,7 +91,7 @@
 
   async function openJid(jid: Jid) {
     if (open?.chat === jid) return composer?.focus()
-    picked = null
+    picked = found = null
     drafts[jid] ??= { text: '', quote: null, files: [] }
     const conversation = new Conversation(jid)
     open = conversation
@@ -95,6 +100,20 @@
       if (open === conversation) await openChat(jid)
     })
     if (open === conversation) composer?.focus()
+  }
+
+  /** Opens the chat of a message that was searched for, at that message. */
+  async function openMessage(message: MessageView) {
+    await openJid(message.chat)
+    const conversation = open
+    if (conversation?.chat !== message.chat) return
+    await attempt('Could not go to the message', () => conversation.reach(message.ts))
+    if (open !== conversation) return
+    found = message.id
+    await view?.center(message.id)
+    setTimeout(() => {
+      if (found === message.id) found = null
+    }, 3000)
   }
 
   function close() {
@@ -212,7 +231,7 @@
   />
 {:else}
   <div class="app">
-    <ChatList bind:this={list} bind:filter bind:archive chats={shown} all={chats} open={open?.chat ?? null} offline={offline?.reason ?? null} onopen={openJid} />
+    <ChatList bind:this={list} bind:filter bind:archive chats={shown} all={chats} open={open?.chat ?? null} offline={offline?.reason ?? null} onopen={openJid} onmessage={openMessage} />
     <main>
       {#if open && chat && draft}
         {#key open}
@@ -220,7 +239,7 @@
             bind:this={view}
             {chat}
             conversation={open}
-            selected={picked}
+            selected={picked ?? found}
             onreply={quote}
             onview={(src) => (photo = src)}
             onemoji={(button, pick, onclose) => emojis?.show(button, pick, { once: true, onclose })}
@@ -233,7 +252,7 @@
         {/key}
         {#if dropping}<div class="drop">Drop files to attach them</div>{/if}
       {:else}
-        <p class="empty">Open a chat on the left, or press Ctrl+K to find one.</p>
+        <p class="empty">Open a chat on the left, or press Ctrl+K to find one, or a message.</p>
       {/if}
     </main>
   </div>

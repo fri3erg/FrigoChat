@@ -1,7 +1,8 @@
 <script lang="ts">
   import { VList } from 'virtua/svelte'
-  import { leaveGroup, logout, reconnect, setArchived, setPinned, type Chat, type Jid } from './api'
+  import { leaveGroup, logout, reconnect, searchMessages, setArchived, setPinned, type Chat, type Jid, type MessageView } from './api'
   import Avatar from './Avatar.svelte'
+  import { excerpt } from './excerpt'
   import CleanUp from './CleanUp.svelte'
   import { job } from './job.svelte'
   import Menu, { type Item } from './Menu.svelte'
@@ -20,11 +21,41 @@
     /** Why the app is offline, if it is. */
     offline: string | null
     onopen: (chat: Jid) => void
+    onmessage: (message: MessageView) => void
   }
-  let { chats, all, archive = $bindable(), open, filter = $bindable(), offline, onopen }: Props = $props()
+  let { chats, all, archive = $bindable(), open, filter = $bindable(), offline, onopen, onmessage }: Props = $props()
 
   let field: HTMLInputElement
-  let list = $state<VList<Chat>>()
+  /** The chats come first, so a chat has the same place here as in `chats`. */
+  type Row = Chat | MessageView | 'messages'
+  let list = $state<VList<Row>>()
+  const FOUND = 100
+  let messages = $state.raw<MessageView[]>([])
+  const rows = $derived<Row[]>(messages.length ? [...chats, 'messages', ...messages] : chats)
+  const names = $derived(new Map(all.map((c) => [c.jid, c.name])))
+
+  $effect(() => {
+    const query = filter.trim()
+    if (query.length < 2) {
+      messages = []
+      return
+    }
+    let stale = false
+    // Not for every letter.
+    const timer = setTimeout(async () => {
+      const result = await attempt('Could not search', () => searchMessages(query, FOUND))
+      if (!stale) messages = result ?? []
+    }, 150)
+    return () => {
+      stale = true
+      clearTimeout(timer)
+    }
+  })
+
+  function openFirst() {
+    if (chats[0]) onopen(chats[0].jid)
+    else if (messages[0]) onmessage(messages[0])
+  }
   let menu = $state<Menu>()
   let question = $state<Question>()
   let cleanUp = $state<CleanUp>()
@@ -87,10 +118,10 @@
       bind:this={field}
       bind:value={filter}
       type="search"
-      placeholder="Find a chat (Ctrl+K)"
-      aria-label="Find a chat"
+      placeholder="Search (Ctrl+K)"
+      aria-label="Search chats and messages"
       spellcheck="false"
-      onkeydown={(e) => e.key === 'Enter' && chats[0] && onopen(chats[0].jid)}
+      onkeydown={(e) => e.key === 'Enter' && openFirst()}
     />
     <button class="icon" title="Menu" aria-label="Menu" aria-haspopup="menu" onclick={mainMenu}>
       <svg viewBox="0 0 24 24" width="20" fill="currentColor">
@@ -130,39 +161,56 @@
   {/if}
 
   <div class="list">
-    {#if chats.length}
-      <VList bind:this={list} data={chats} getKey={(c) => c.jid} itemSize={68}>
-        {#snippet children(chat)}
-          <button class="chat" class:open={chat.jid === open} aria-current={chat.jid === open} onclick={() => onopen(chat.jid)} oncontextmenu={(e) => chatMenu(e, chat)}>
-            <Avatar jid={chat.jid} name={chat.name} group={chat.is_group} />
-            <span class="name clip">{chat.name}</span>
-            <time class:unread={chat.unread}>{listTime(chat.last_ts)}</time>
-            <span class="preview clip">{chat.last_preview}</span>
-            <span class="marks">
-              {#if chat.muted}
-                <svg viewBox="0 0 24 24" width="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" role="img" aria-label="Muted">
-                  <path d="M6.5 8.5V14L5 16.5h11.5M9 5.7A5.5 5.5 0 0 1 17.5 10v3.5M10.5 19.5a1.7 1.7 0 0 0 3 0M4 4l16 16" />
-                </svg>
-              {/if}
-              {#if chat.pinned}
-                <svg viewBox="0 0 24 24" width="15" fill="currentColor" role="img" aria-label="Pinned">
-                  <path d="M8 3h8v2l-1 1v5l3 3v2h-5v5l-1 2-1-2v-5H6v-2l3-3V6L8 5z" />
-                </svg>
-              {/if}
-              {#if chat.unread}
-                <span class="magnet" class:muted={chat.muted} aria-label="{chat.unread} unread">{chat.unread > 99 ? '99+' : chat.unread}</span>
-              {/if}
-            </span>
-          </button>
+    {#if rows.length}
+      <VList bind:this={list} data={rows} getKey={(r) => (r === 'messages' ? r : 'jid' in r ? r.jid : `${r.chat} ${r.id}`)} itemSize={68}>
+        {#snippet children(row)}
+          {#if row === 'messages'}
+            <h2>Messages</h2>
+          {:else if 'jid' in row}
+            {@render chatRow(row)}
+          {:else}
+            <button class="chat found" onclick={() => onmessage(row)}>
+              <span class="name clip">{names.get(row.chat) ?? row.sender_name}</span>
+              <time>{listTime(row.ts)}</time>
+              <span class="preview clip">
+                {#if row.from_me}You:{:else if row.chat.endsWith('@g.us')}{row.sender_name}:{/if}
+                {#each excerpt(row.display, filter) as piece}{#if piece.hit}<mark>{piece.text}</mark>{:else}{piece.text}{/if}{/each}
+              </span>
+            </button>
+          {/if}
         {/snippet}
       </VList>
     {:else if filter}
-      <p>No chat matches “{filter}”.</p>
+      <p>Nothing matches “{filter}”.</p>
     {:else}
       <p>Getting your chats from the phone. Keep it unlocked and online; this can take a few minutes.</p>
     {/if}
   </div>
 </nav>
+
+{#snippet chatRow(chat: Chat)}
+  <button class="chat" class:open={chat.jid === open} aria-current={chat.jid === open} onclick={() => onopen(chat.jid)} oncontextmenu={(e) => chatMenu(e, chat)}>
+    <Avatar jid={chat.jid} name={chat.name} group={chat.is_group} />
+    <span class="name clip">{chat.name}</span>
+    <time class:unread={chat.unread}>{listTime(chat.last_ts)}</time>
+    <span class="preview clip">{chat.last_preview}</span>
+    <span class="marks">
+      {#if chat.muted}
+        <svg viewBox="0 0 24 24" width="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" role="img" aria-label="Muted">
+          <path d="M6.5 8.5V14L5 16.5h11.5M9 5.7A5.5 5.5 0 0 1 17.5 10v3.5M10.5 19.5a1.7 1.7 0 0 0 3 0M4 4l16 16" />
+        </svg>
+      {/if}
+      {#if chat.pinned}
+        <svg viewBox="0 0 24 24" width="15" fill="currentColor" role="img" aria-label="Pinned">
+          <path d="M8 3h8v2l-1 1v5l3 3v2h-5v5l-1 2-1-2v-5H6v-2l3-3V6L8 5z" />
+        </svg>
+      {/if}
+      {#if chat.unread}
+        <span class="magnet" class:muted={chat.muted} aria-label="{chat.unread} unread">{chat.unread > 99 ? '99+' : chat.unread}</span>
+      {/if}
+    </span>
+  </button>
+{/snippet}
 
 <Menu bind:this={menu} />
 <Question bind:this={question} />
@@ -251,6 +299,20 @@
     width: 100%;
     height: 68px;
     padding: 0 14px;
+  }
+  .chat.found {
+    grid-template: 'name time' auto 'preview preview' 21px / 1fr auto;
+  }
+  h2 {
+    margin: 0;
+    padding: 16px 14px 6px;
+    font: 600 14px var(--name-font);
+    color: var(--green-ink);
+  }
+  mark {
+    background: none;
+    color: var(--green-ink);
+    font-weight: 600;
   }
   .chat > :global(.avatar) {
     grid-area: avatar;

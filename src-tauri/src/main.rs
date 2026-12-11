@@ -76,6 +76,8 @@ fn main() {
             commands::set_archived,
             commands::leave_group,
             commands::list_stickers,
+            commands::fetch_stickers,
+            commands::search_messages,
             commands::get_sticker,
             commands::send_sticker,
             commands::get_emoji_recents,
@@ -115,6 +117,9 @@ fn start(app: &mut tauri::App) -> Result<()> {
     let hidden = std::env::args().any(|a| a == desktop::HIDDEN);
     tauri::WebviewWindowBuilder::from_config(app.handle(), window)?
         .visible(!hidden)
+        // A small or enlarged screen may have less room than the usual size.
+        .prevent_overflow()
+        .center()
         .build()?;
     if !tauri::is_dev()
         && let Err(e) = desktop::start_with_windows()

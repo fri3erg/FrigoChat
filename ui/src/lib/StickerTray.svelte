@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { listStickers, type Sticker } from './api'
+  import { fetchStickers, listStickers, type Sticker } from './api'
   import Panel from './Panel.svelte'
   import { attempt } from './session.svelte'
   import { stickerPicture } from './stickers'
@@ -8,19 +8,30 @@
 
   const RECENT = 16
   let panel = $state<Panel>()
+  let open = false
   let stickers = $state.raw<Sticker[] | null>(null)
-  const recent = $derived((stickers ?? []).filter((s) => s.last_used).sort((a, b) => b.last_used - a.last_used).slice(0, RECENT))
+  let fetching = $state(false)
+  const here = $derived((stickers ?? []).filter((s) => s.local_path))
+  const missing = $derived((stickers ?? []).filter((s) => !s.local_path && s.favorite).length)
+  const recent = $derived(here.filter((s) => s.last_used).sort((a, b) => b.last_used - a.last_used).slice(0, RECENT))
   const groups = $derived([
     { name: 'Recent', stickers: recent },
-    { name: 'Favourites', stickers: (stickers ?? []).filter((s) => s.favorite) },
+    { name: 'Favourites', stickers: here.filter((s) => s.favorite) },
   ])
 
   export async function show(button: HTMLElement) {
+    open = true
     panel?.show(button)
-    stickers = (await attempt('Could not read the stickers', listStickers)) ?? stickers
+    fetchStickers().catch(() => {})
+    await refresh()
+  }
+  export async function refresh() {
+    if (!open) return
+    const now = await attempt('Could not read the stickers', listStickers)
+    if (now) ({ stickers, fetching } = now)
   }
 
-  /** Shows the picture once the sticker is in view, so that opening the tray doesn't download them all. */
+  /** Shows the picture once the sticker is in view: hundreds of them may be moving. */
   function picture(hash: string) {
     return (button: HTMLElement) => {
       const image = button.querySelector('img')!
@@ -45,7 +56,7 @@
   }
 </script>
 
-<Panel bind:this={panel} label="Stickers">
+<Panel bind:this={panel} label="Stickers" onclose={() => (open = false)}>
   <div class="scroller">
     {#if stickers && !stickers.length}
       <p>No stickers yet. Mark some as favourites on your phone and they appear here.</p>
@@ -62,6 +73,14 @@
         </div>
       {/if}
     {/each}
+    {#if fetching}
+      <p>Getting more stickers…</p>
+    {:else if missing}
+      <p>
+        {missing === 1 ? '1 favourite is' : `${missing} favourites are`} not here: WhatsApp no longer keeps the file. Send it from your phone,
+        in any chat, and it should appear here.
+      </p>
+    {/if}
   </div>
 </Panel>
 

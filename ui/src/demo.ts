@@ -123,7 +123,9 @@ mockIPC(
       case 'set_pinned': return change(args.chat, { pinned: args.pinned })
       case 'set_archived': return change(args.chat, { archived: args.archived, pinned: false })
       case 'leave_group': return change(args.group, { left: true })
-      case 'list_stickers': return Object.entries(stickers).map(([hash, last_used]) => ({ hash, favorite: hash.startsWith('f'), last_used }))
+      case 'list_stickers': return { fetching: false, stickers: Object.entries(stickers).map(([hash, last_used]) => ({ hash, favorite: hash.startsWith('f'), last_used, local_path: hash === 'f7' ? null : hash })) }
+      case 'fetch_stickers': return
+      case 'search_messages': return Object.values(store).flat().filter((m) => m.text?.toLowerCase().includes(args.query.toLowerCase())).sort((a, b) => b.ts - a.ts).slice(0, args.limit)
       case 'get_sticker': {
         if (args.hash === 'f5') throw new Error('the demo lost this one')
         return picture(200, 200, `hsl(${args.hash.slice(1) * 37} 60% 55%)`)
