@@ -804,4 +804,28 @@ mod tests {
         db.apply(WaEvent::Message(msg("1", NOW)));
         assert_eq!(db.message(ANNA, "1").kind, unreadable.kind);
     }
+
+    #[test]
+    fn an_unreadable_group_message_is_replaced_only_by_its_sender() {
+        let by = |sender: &str, kind| Message {
+            chat: jid(GROUP),
+            sender: jid(sender),
+            kind,
+            ..msg("1", NOW)
+        };
+        let unreadable = MessageKind::Unsupported {
+            type_name: UNDECRYPTABLE.into(),
+        };
+        for (sender, replaced) in [
+            ("392@s.whatsapp.net", false),
+            (ANNA, true),
+            ("555@lid", true),
+        ] {
+            let db = Db::new();
+            db.apply(WaEvent::Message(by(ANNA, unreadable.clone())));
+            db.apply(WaEvent::Message(by(sender, MessageKind::Text)));
+            let now_readable = db.message(GROUP, "1").kind == MessageKind::Text;
+            assert_eq!(now_readable, replaced, "{sender}");
+        }
+    }
 }

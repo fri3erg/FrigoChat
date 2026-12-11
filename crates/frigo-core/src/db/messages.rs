@@ -24,7 +24,8 @@ pub fn store(conn: &Connection, msg: &Message) -> Result<Stored> {
         return Ok(Stored::New);
     };
     // Senders choose the ids of their messages, so it may be somebody else's.
-    if is_undecryptable(&old) && !is_undecryptable(msg) && old.from_me == msg.from_me {
+    let same_sender = old.from_me == msg.from_me && old.sender.may_be(&msg.sender);
+    if is_undecryptable(&old) && !is_undecryptable(msg) && same_sender {
         write(conn, msg)?;
         return Ok(Stored::Replaced);
     }

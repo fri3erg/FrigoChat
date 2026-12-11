@@ -18,15 +18,21 @@ pub fn put_all(db: &mut Connection, sources: &[Source]) -> Result<()> {
     let tx = db.transaction()?;
     {
         // A message that could not be read at first may arrive again. Nothing else is replaced: senders choose
-        // the ids of their messages, so one could take the place of a message by the user.
+        // the ids of their messages, so one could take the place of somebody else's.
+        let mut known =
+            tx.prepare_cached("SELECT raw_sender FROM message_source WHERE chat = ?1 AND id = ?2")?;
         let mut insert = tx.prepare_cached(
             "INSERT INTO message_source (chat, id, raw_chat, raw_sender, from_me, payload)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6)
              ON CONFLICT (chat, id) DO UPDATE SET payload = excluded.payload
-                 WHERE payload IS NULL AND from_me = excluded.from_me",
+                 WHERE payload IS NULL AND from_me = excluded.from_me AND ?7",
         )?;
         for s in sources {
             let payload = s.payload.as_deref().map(crypto::protect).transpose()?;
+            let sender: Option<String> = known
+                .query_row((&s.chat.0, &s.id), |r| r.get(0))
+                .optional()?;
+            let same_sender = sender.is_none_or(|old| Jid(old).may_be(&Jid(s.raw_sender.clone())));
             insert.execute((
                 &s.chat.0,
                 &s.id,
@@ -34,6 +40,7 @@ pub fn put_all(db: &mut Connection, sources: &[Source]) -> Result<()> {
                 &s.raw_sender,
                 s.from_me,
                 payload,
+                same_sender,
             ))?;
         }
     }
@@ -325,12 +332,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut db = frigo_core::db::open(&dir.path().join("t.db")).unwrap();
         let chat = Jid("391@s.whatsapp.net".into());
-        let mut put = |id: &str, from_me, payload: Option<&[u8]>| {
+        let mut put_by = |sender: &str, id: &str, from_me, payload: Option<&[u8]>| {
             let source = Source {
                 chat: chat.clone(),
                 id: id.into(),
                 raw_chat: chat.0.clone(),
-                raw_sender: chat.0.clone(),
+                raw_sender: sender.into(),
                 from_me,
                 payload: payload.map(<[u8]>::to_vec),
             };
@@ -338,6 +345,11 @@ mod tests {
             get(&db, &chat, id).unwrap().unwrap().payload
         };
         // Senders choose the ids of their messages.
+        put_by("1@lid", "group", false, None);
+        assert_eq!(put_by("2@lid", "group", false, Some(b"another")), None);
+        let same = put_by("391@s.whatsapp.net", "group", false, Some(b"same"));
+        assert_eq!(same.unwrap(), b"same", "perhaps the same person");
+        let mut put = |id: &str, from_me, payload| put_by("1@lid", id, from_me, payload);
         put("mine", true, Some(b"mine"));
         assert_eq!(put("mine", false, Some(b"theirs")).unwrap(), b"mine");
         put("unreadable", true, None);

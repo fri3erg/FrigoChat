@@ -9,6 +9,13 @@ impl Jid {
     pub fn is_group(&self) -> bool {
         self.0.ends_with("@g.us")
     }
+
+    /// False only if these are surely two people. WhatsApp has two kinds of address for each person, the
+    /// phone number and a private id, and it is not always known which belong together.
+    pub fn may_be(&self, other: &Jid) -> bool {
+        let kind = |jid: &Jid| jid.0.split_once('@').map(|(_, kind)| kind.to_string());
+        self == other || kind(self) != kind(other)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
