@@ -2,6 +2,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod commands;
+mod desktop;
 
 use std::fs::File;
 use std::path::Path;
@@ -16,10 +17,32 @@ use tauri::{Emitter, Manager, WindowEvent};
 const UI_EVENT: &str = "ui-event";
 
 fn main() {
+    let quit = std::env::args().any(|a| a == desktop::QUIT);
     tauri::Builder::default()
+        // First, so that a second copy ends before it does anything.
+        .plugin(tauri_plugin_single_instance::init(|app, args, _| {
+            if args.iter().any(|a| a == desktop::QUIT) {
+                app.exit(0);
+            } else if !args.iter().any(|a| a == desktop::HIDDEN) {
+                desktop::show_window(app, None);
+            }
+        }))
         .plugin(tauri_plugin_dialog::init())
-        .setup(|app| Ok(start(app)?))
+        .setup(move |app| {
+            if quit {
+                // There was nothing to end.
+                std::process::exit(0);
+            }
+            Ok(start(app)?)
+        })
         .on_window_event(|window, event| {
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                // Goes on in the tray.
+                api.prevent_close();
+                if let Err(e) = window.hide() {
+                    tracing::error!("could not hide the window: {e}");
+                }
+            }
             if let WindowEvent::Focused(focused) = event {
                 let (app, focused) = (window.app_handle().clone(), *focused);
                 tauri::async_runtime::spawn(async move {
@@ -70,12 +93,15 @@ fn start(app: &mut tauri::App) -> Result<()> {
     // Images pasted last time; the ones sent were copied.
     let _ = std::fs::remove_dir_all(commands::pasted_dir());
     let db = dir.join("frigochat.db");
+    let outside = desktop::start(app.handle(), &dir)?;
     let handle = app.handle().clone();
     let runtime = Runtime::new(
         Arc::new(WhatsAppRust::new(db.clone())),
         &db,
         dir.join("media"),
         move |event| {
+            // Fails only while the app ends.
+            let _ = outside.send(event.clone());
             if let Err(e) = handle.emit(UI_EVENT, event) {
                 tracing::error!("could not reach the window: {e}");
             }
@@ -86,7 +112,15 @@ fn start(app: &mut tauri::App) -> Result<()> {
     tauri::async_runtime::spawn(runtime.run());
     // Only now: the window's first commands need the runtime.
     let window = &app.config().app.windows[0];
-    tauri::WebviewWindowBuilder::from_config(app.handle(), window)?.build()?;
+    let hidden = std::env::args().any(|a| a == desktop::HIDDEN);
+    tauri::WebviewWindowBuilder::from_config(app.handle(), window)?
+        .visible(!hidden)
+        .build()?;
+    if !tauri::is_dev()
+        && let Err(e) = desktop::start_with_windows()
+    {
+        tracing::error!("could not set the app to start with Windows: {e:#}");
+    }
     Ok(())
 }
 

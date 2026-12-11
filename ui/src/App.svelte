@@ -1,7 +1,7 @@
 <script lang="ts">
   import { getCurrentWebview } from '@tauri-apps/api/webview'
   import { onMount } from 'svelte'
-  import { closeChat, getMe, getStatus, listChats, onEvent, openChat, type Chat, type Jid, type MessageView, type UiEvent } from './lib/api'
+  import { closeChat, getMe, getStatus, listChats, onEvent, onOpenChat, openChat, type Chat, type Jid, type MessageView, type UiEvent } from './lib/api'
   import ChatList from './lib/ChatList.svelte'
   import Composer, { attached, type Draft } from './lib/Composer.svelte'
   import { Conversation } from './lib/conversation.svelte'
@@ -180,6 +180,11 @@
   onMount(() => {
     const stops = [
       onEvent(handle),
+      onOpenChat((jid) => {
+        photo = null
+        document.querySelector<HTMLDialogElement>('dialog[open]')?.close()
+        openJid(jid)
+      }),
       getCurrentWebview().onDragDropEvent(({ payload }) => {
         const writable = !!draft && !chat?.left
         dropping = writable && (payload.type === 'enter' || payload.type === 'over')

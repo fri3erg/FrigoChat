@@ -237,6 +237,10 @@ impl Runtime {
             .transpose()
     }
 
+    pub fn unread(&self) -> Result<Vec<chats::Unread>> {
+        chats::all_unread(&lock(&self.reader))
+    }
+
     /// `None` closes the open chat.
     pub fn open_chat(&self, chat: Option<Jid>) -> Result<()> {
         lock(&self.screen).open_chat = chat;
@@ -561,6 +565,11 @@ impl Runtime {
             let _ = tokio::fs::remove_file(old).await;
         }
         Ok(now.path.map(Into::into))
+    }
+
+    /// A profile picture that is already here.
+    pub fn stored_picture(&self, jid: &Jid) -> Result<Option<PathBuf>> {
+        Ok(self.known_picture(jid)?.0.path.map(Into::into))
     }
 
     /// What is stored, and whether that is recent enough.
@@ -1208,5 +1217,39 @@ mod tests {
         app.runtime.sticker("a/a=").await.unwrap();
         assert_eq!(downloads(), 2);
         assert!(app.runtime.sticker("unknown").await.is_err());
+    }
+
+    #[tokio::test]
+    async fn notify_suppressed_when_window_focused_on_chat() {
+        for (focused, open, expected) in [(true, true, 0), (true, false, 1), (false, true, 1)] {
+            let mut app = App::new(incoming(vec![msg("1")]));
+            app.runtime.set_focused(focused).unwrap();
+            app.runtime.open_chat(open.then(anna)).unwrap();
+            app.runtime.session().await;
+            let mut shown = 0;
+            while let Ok(event) = app.events.try_recv() {
+                shown += usize::from(matches!(event, UiEvent::Notify { .. }));
+            }
+            assert_eq!(shown, expected, "focused {focused}, open {open}");
+            assert_eq!(app.runtime.unread().unwrap().len(), expected);
+        }
+    }
+
+    #[tokio::test]
+    async fn muted_and_archived_chats_are_unread_but_quiet() {
+        let quiet = |app: &App| app.runtime.unread().unwrap()[0].quiet;
+        let app = App::new(incoming(vec![msg("1")]));
+        app.runtime.session().await;
+        assert!(!quiet(&app));
+        app.runtime.set_archived(&anna(), true).await.unwrap();
+        assert!(quiet(&app));
+        app.runtime.set_archived(&anna(), false).await.unwrap();
+        app.runtime
+            .apply(WaEvent::Muted {
+                chat: anna(),
+                until: i64::MAX,
+            })
+            .unwrap();
+        assert!(quiet(&app));
     }
 }

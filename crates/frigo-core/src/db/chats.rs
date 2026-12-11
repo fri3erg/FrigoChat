@@ -189,3 +189,26 @@ fn ensure(conn: &Connection, chat: &Jid) -> Result<()> {
     .execute((&chat.0, chat.is_group()))?;
     Ok(())
 }
+
+/// A chat with unread messages.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Unread {
+    pub chat: Jid,
+    /// Muted or archived: not worth calling the user.
+    pub quiet: bool,
+}
+
+pub fn all_unread(conn: &Connection) -> Result<Vec<Unread>> {
+    let chats = conn
+        .prepare_cached(
+            "SELECT jid, archived OR muted_until > ?1 FROM chats WHERE unread > 0 AND last_ts > 0",
+        )?
+        .query_map([unix_now()], |r| {
+            Ok(Unread {
+                chat: Jid(r.get(0)?),
+                quiet: r.get(1)?,
+            })
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(chats)
+}

@@ -74,6 +74,9 @@ export type UiEvent =
 export const onEvent = (handle: (event: UiEvent) => void) =>
   listen<UiEvent>('ui-event', (e) => handle(e.payload))
 
+/** A notification was clicked. */
+export const onOpenChat = (open: (chat: Jid) => void) => listen<Jid>('open-chat', (e) => open(e.payload))
+
 /** The last QR code or connection change, which may have come before this window was listening. */
 export const getStatus = () => invoke<UiEvent | null>('get_status')
 /** The user's own address, once linked. */
