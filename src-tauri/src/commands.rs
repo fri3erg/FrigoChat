@@ -3,6 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use frigo_core::db::messages::Gallery;
 use frigo_core::db::stickers::Sticker;
 use frigo_core::db::views::MessageView;
 use frigo_core::media;
@@ -58,8 +59,18 @@ pub async fn get_messages(
 }
 
 #[tauri::command]
-pub async fn search_messages(app: App<'_>, query: String, limit: u32) -> Answer<Vec<MessageView>> {
-    answer(app.search(&query, limit))
+pub async fn search_messages(
+    app: App<'_>,
+    query: String,
+    chat: Option<Jid>,
+    limit: u32,
+) -> Answer<Vec<MessageView>> {
+    answer(app.search(&query, chat.as_ref(), limit))
+}
+
+#[tauri::command]
+pub async fn get_gallery(app: App<'_>, chat: Jid, gallery: Gallery) -> Answer<Vec<MessageView>> {
+    answer(app.gallery(&chat, gallery))
 }
 
 #[tauri::command]
@@ -174,6 +185,12 @@ pub async fn set_pinned(app: App<'_>, chat: Jid, pinned: bool) -> Answer<()> {
 #[tauri::command]
 pub async fn set_archived(app: App<'_>, chat: Jid, archived: bool) -> Answer<()> {
     answer(app.set_archived(&chat, archived).await)
+}
+
+/// `until` is in Unix seconds: 0 to hear the chat again, nothing for always.
+#[tauri::command]
+pub async fn set_muted(app: App<'_>, chat: Jid, until: Option<i64>) -> Answer<()> {
+    answer(app.set_muted(&chat, until).await)
 }
 
 #[tauri::command]

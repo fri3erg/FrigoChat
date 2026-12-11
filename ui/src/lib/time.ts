@@ -7,6 +7,7 @@ const format = (options: Intl.DateTimeFormatOptions) => {
 export const clock = format({ hour: '2-digit', minute: '2-digit' })
 const weekday = format({ weekday: 'long' })
 const shortDate = format({ day: '2-digit', month: '2-digit', year: 'numeric' })
+export const monthLabel = format({ month: 'long', year: 'numeric' })
 export const longDate = format({ day: 'numeric', month: 'long', year: 'numeric' })
 
 /** Calendar days between a time and now. */

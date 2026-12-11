@@ -151,6 +151,10 @@ impl WaClient for FakeWaClient {
         Ok(())
     }
 
+    async fn set_muted(&self, _chat: &Jid, _until: i64) -> Result<()> {
+        Ok(())
+    }
+
     async fn leave_group(&self, _group: &Jid) -> Result<()> {
         Ok(())
     }

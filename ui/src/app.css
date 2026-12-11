@@ -1,17 +1,17 @@
 :root {
   color-scheme: light dark;
-  --door: light-dark(#ffffff, #06100a);
+  --door: light-dark(#ffffff, #000000);
   --inside: light-dark(#e9f0f1, #000000);
-  --shelf: light-dark(#cbd9db, #1b3827);
-  --ink: light-dark(#13211f, #e4f0e8);
-  --quiet: light-dark(#566866, #8fa899);
-  --mine: light-dark(#d3f6df, #0c4a2a);
-  --theirs: light-dark(#ffffff, #101f16);
-  --hover: light-dark(#f1f6f6, #0c1c13);
-  --open: light-dark(#e0ecec, #123321);
-  --green: #25d366;
-  --on-green: #06351a;
-  --green-ink: light-dark(#08743a, #4fe08a);
+  --shelf: light-dark(#cbd9db, #12271b);
+  --ink: light-dark(#13211f, #e3e9e5);
+  --quiet: light-dark(#566866, #84948a);
+  --mine: light-dark(#d3f6df, #0a3a20);
+  --theirs: light-dark(#ffffff, #0f1512);
+  --hover: light-dark(#f1f6f6, #0a1610);
+  --open: light-dark(#e0ecec, #0b2818);
+  --green: light-dark(#25d366, #17703c);
+  --on-green: light-dark(#06351a, #f0fff5);
+  --green-ink: light-dark(#08743a, #35a266);
   --read: light-dark(#1a78c8, #5bb8ff);
   --danger: light-dark(#b3261e, #ff9b92);
   --name-font: Bahnschrift, 'Segoe UI Variable Display', 'Segoe UI', sans-serif;
@@ -23,6 +23,20 @@
 ::before,
 ::after {
   box-sizing: border-box;
+}
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+::-webkit-scrollbar-thumb {
+  min-height: 44px;
+  border: 3px solid transparent;
+  border-radius: 5px;
+  background: light-dark(#b4c4c6, #1d4430) content-box;
+}
+::-webkit-scrollbar-thumb:hover {
+  border-width: 2px;
+  background-color: var(--green);
 }
 html,
 body,
@@ -51,6 +65,38 @@ button:disabled {
 :focus-visible {
   outline: 2px solid var(--green-ink);
   outline-offset: 2px;
+}
+.pill {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  height: 36px;
+  padding: 0 14px;
+  border: 1px solid var(--shelf);
+  border-radius: 18px;
+  background: var(--inside);
+  color: var(--quiet);
+}
+.pill:focus-within {
+  border-color: var(--green-ink);
+}
+.pill svg {
+  flex: none;
+}
+.pill input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--ink);
+  outline: none;
+}
+.pill input::placeholder {
+  color: var(--quiet);
+  opacity: 1;
 }
 .primary {
   padding: 9px 18px;

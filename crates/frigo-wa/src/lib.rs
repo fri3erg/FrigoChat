@@ -454,6 +454,23 @@ impl WaClient for WhatsAppRust {
         Ok(())
     }
 
+    async fn set_muted(&self, chat: &Jid, until: i64) -> Result<()> {
+        let client = self.client()?;
+        let (raw, _) = self.chat_state(chat)?;
+        match until {
+            0 => client.chat_actions().unmute_chat(&raw).await?,
+            i64::MAX => client.chat_actions().mute_chat(&raw).await?,
+            // Milliseconds here.
+            until => {
+                client
+                    .chat_actions()
+                    .mute_chat_until(&raw, until.saturating_mul(1000))
+                    .await?;
+            }
+        }
+        Ok(())
+    }
+
     async fn leave_group(&self, group: &Jid) -> Result<()> {
         let raw: whatsapp_rust::Jid = group.0.parse().context("not a WhatsApp address")?;
         Ok(self.client()?.groups().leave(raw).await?)

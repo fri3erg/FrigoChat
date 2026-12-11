@@ -2,6 +2,7 @@
 
 use anyhow::{Context, Result, bail};
 use rusqlite::{Connection, OptionalExtension, Row, params};
+use serde::Deserialize;
 
 use crate::model::{Ack, Jid, MediaRef, MediaState, Message, MessageKind, UNDECRYPTABLE};
 
@@ -174,6 +175,31 @@ pub fn page(
     ))?
     .query_map((&chat.0, before, limit), |r| Ok(read(r)))?
     .map(|msg| with_reactions(conn, msg??))
+    .collect()
+}
+
+/// What the media gallery of a chat shows.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Gallery {
+    /// Photos and videos.
+    Pictures,
+    Files,
+}
+
+/// Every photo and video, or every file, of a chat. Newest first.
+pub fn gallery(conn: &Connection, chat: &Jid, gallery: Gallery) -> Result<Vec<Message>> {
+    let kinds = match gallery {
+        Gallery::Pictures => ["image", "video"],
+        Gallery::Files => ["document", "document"],
+    };
+    conn.prepare_cached(&format!(
+        "SELECT {COLUMNS} FROM messages
+         WHERE chat = ?1 AND media_mime IS NOT NULL AND json_extract(kind, '$.type') IN (?2, ?3)
+         ORDER BY ts DESC, rowid DESC"
+    ))?
+    .query_map((&chat.0, kinds[0], kinds[1]), |r| Ok(read(r)))?
+    .map(|msg| msg?)
     .collect()
 }
 

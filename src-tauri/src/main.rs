@@ -78,6 +78,8 @@ fn main() {
             commands::list_stickers,
             commands::fetch_stickers,
             commands::search_messages,
+            commands::get_gallery,
+            commands::set_muted,
             commands::get_sticker,
             commands::send_sticker,
             commands::get_emoji_recents,

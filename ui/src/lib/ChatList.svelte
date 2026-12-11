@@ -1,6 +1,6 @@
 <script lang="ts">
   import { VList } from 'virtua/svelte'
-  import { leaveGroup, logout, reconnect, searchMessages, setArchived, setPinned, type Chat, type Jid, type MessageView } from './api'
+  import { leaveGroup, logout, reconnect, searchMessages, setArchived, setMuted, setPinned, type Chat, type Jid, type MessageView } from './api'
   import Avatar from './Avatar.svelte'
   import { excerpt } from './excerpt'
   import CleanUp from './CleanUp.svelte'
@@ -8,7 +8,7 @@
   import Menu, { type Item } from './Menu.svelte'
   import Question from './Question.svelte'
   import { attempt, session } from './session.svelte'
-  import { listTime } from './time'
+  import { listTime, unixNow } from './time'
 
   interface Props {
     /** The chats to list. */
@@ -43,7 +43,7 @@
     let stale = false
     // Not for every letter.
     const timer = setTimeout(async () => {
-      const result = await attempt('Could not search', () => searchMessages(query, FOUND))
+      const result = await attempt('Could not search', () => searchMessages(query, null, FOUND))
       if (!stale) messages = result ?? []
     }, 150)
     return () => {
@@ -82,9 +82,19 @@
       label: chat.archived ? 'Take out of the archive' : 'Archive',
       act: () => attempt('Could not change the archive', () => setArchived(chat.jid, !chat.archived)),
     })
+    if (chat.muted) items.push({ label: 'Unmute', act: () => mute(chat, 0) })
+    else items.push({ label: 'Mute notifications…', act: () => menu?.next(muteMenu(chat)) })
     if (chat.is_group && !chat.left) items.push({ label: 'Leave group…', act: () => leave(chat) })
     menu?.show(e, items)
   }
+
+  const mute = (chat: Chat, until: number | null) => attempt('Could not change the notifications', () => setMuted(chat.jid, until))
+  const muteFor = (chat: Chat, hours: number) => () => mute(chat, Math.floor(unixNow()) + hours * 3600)
+  const muteMenu = (chat: Chat): Item[] => [
+    { label: 'For 8 hours', act: muteFor(chat, 8) },
+    { label: 'For a week', act: muteFor(chat, 7 * 24) },
+    { label: 'Always', act: () => mute(chat, null) },
+  ]
 
   function leave(chat: Chat) {
     question?.ask({
@@ -114,15 +124,20 @@
 
 <nav aria-label="Chats">
   <header>
-    <input
-      bind:this={field}
-      bind:value={filter}
-      type="search"
-      placeholder="Search (Ctrl+K)"
-      aria-label="Search chats and messages"
-      spellcheck="false"
-      onkeydown={(e) => e.key === 'Enter' && openFirst()}
-    />
+    <label class="pill">
+      <svg viewBox="0 0 24 24" width="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+        <circle cx="10.5" cy="10.5" r="6" /><path d="m15 15 5 5" />
+      </svg>
+      <input
+        bind:this={field}
+        bind:value={filter}
+        type="search"
+        placeholder="Search (Ctrl+K)"
+        aria-label="Search chats and messages"
+        spellcheck="false"
+        onkeydown={(e) => e.key === 'Enter' && openFirst()}
+      />
+    </label>
     <button class="icon" title="Menu" aria-label="Menu" aria-haspopup="menu" onclick={mainMenu}>
       <svg viewBox="0 0 24 24" width="20" fill="currentColor">
         <circle cx="12" cy="5" r="1.9" /><circle cx="12" cy="12" r="1.9" /><circle cx="12" cy="19" r="1.9" />
@@ -233,22 +248,8 @@
     height: 60px;
     padding: 0 8px 0 12px;
   }
-  input {
+  .pill {
     flex: 1;
-    min-width: 0;
-    height: 36px;
-    padding: 0 12px;
-    border: 1px solid transparent;
-    border-radius: 8px;
-    background: var(--inside);
-    outline: none;
-  }
-  input:focus {
-    border-color: var(--green-ink);
-  }
-  input::placeholder {
-    color: var(--quiet);
-    opacity: 1;
   }
   .offline {
     display: flex;

@@ -8,10 +8,11 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail, ensure};
+use frigo_core::db::messages::Gallery;
 use frigo_core::db::pictures::{self, Known};
 use frigo_core::db::stickers::{self, Sticker};
 use frigo_core::db::views::{self, MessageView};
-use frigo_core::db::{self, chats, emojis, messages, search};
+use frigo_core::db::{self, chats, emojis, kv, messages, search};
 use frigo_core::media::outgoing;
 use frigo_core::model::{Ack, Chat, Jid, MediaRef, MediaState, Message, MessageKind};
 use frigo_core::sync::{self, ConnState, UiEvent};
@@ -21,6 +22,10 @@ use rusqlite::{Connection, ErrorCode};
 use tokio::sync::mpsc::Receiver;
 use tokio::sync::{Notify, Semaphore};
 
+/// The name of the user's chat with themselves.
+const OWN_CHAT: &str = "Me (notes to self)";
+/// Where the user's address is kept, for when there is no connection.
+const OWN_ADDRESS: &str = "own_address";
 const EVENTS_PER_TRANSACTION: usize = 200;
 const PARALLEL_DOWNLOADS: usize = 4;
 /// Pictures change rarely, and WhatsApp says when those of contacts do.
@@ -159,6 +164,9 @@ impl Runtime {
             self.announce(changes);
             if connected {
                 self.fetch_stickers();
+                if let Err(e) = self.remember_own_address() {
+                    tracing::warn!("could not store the user's address: {e:#}");
+                }
             }
         }
         retry
@@ -225,7 +233,36 @@ impl Runtime {
     // Reading
 
     pub fn chats(&self) -> Result<Vec<Chat>> {
-        chats::list(&lock(&self.reader))
+        let mut chats = chats::list(&lock(&self.reader))?;
+        let own = self.own_address();
+        if let Some(chat) = chats.iter_mut().find(|c| Some(&c.jid) == own.as_ref()) {
+            chat.name = OWN_CHAT.into();
+        }
+        Ok(chats)
+    }
+
+    /// The user's address, also while not connected.
+    fn own_address(&self) -> Option<Jid> {
+        self.client.me().or_else(|| {
+            let stored = kv::get(&lock(&self.reader), OWN_ADDRESS).ok()??;
+            Some(Jid(String::from_utf8(stored).ok()?))
+        })
+    }
+
+    fn remember_own_address(&self) -> Result<()> {
+        match self.client.me() {
+            Some(me) => kv::put(&lock(&self.writer), OWN_ADDRESS, me.0.as_bytes()),
+            None => Ok(()),
+        }
+    }
+
+    /// Every photo and video, or every file, of a chat. Newest first.
+    pub fn gallery(&self, chat: &Jid, gallery: Gallery) -> Result<Vec<MessageView>> {
+        let conn = lock(&self.reader);
+        messages::gallery(&conn, chat, gallery)?
+            .into_iter()
+            .map(|m| views::view(&conn, m))
+            .collect()
     }
 
     pub fn messages(
@@ -244,10 +281,10 @@ impl Runtime {
             .transpose()
     }
 
-    /// Messages of any chat with these words, newest first.
-    pub fn search(&self, query: &str, limit: u32) -> Result<Vec<MessageView>> {
+    /// Messages with these words in one chat or in all, newest first.
+    pub fn search(&self, query: &str, chat: Option<&Jid>, limit: u32) -> Result<Vec<MessageView>> {
         let conn = lock(&self.reader);
-        search::messages(&conn, query, limit)?
+        search::messages(&conn, query, chat, limit)?
             .into_iter()
             .map(|m| views::view(&conn, m))
             .collect()
@@ -566,6 +603,16 @@ impl Runtime {
         self.apply(WaEvent::Archived {
             chat: chat.clone(),
             archived,
+        })
+    }
+
+    /// `until` is in Unix seconds: 0 to hear the chat again, `None` for always.
+    pub async fn set_muted(&self, chat: &Jid, until: Option<i64>) -> Result<()> {
+        let until = until.unwrap_or(i64::MAX);
+        self.client.set_muted(chat, until).await?;
+        self.apply(WaEvent::Muted {
+            chat: chat.clone(),
+            until,
         })
     }
 
@@ -1326,5 +1373,61 @@ mod tests {
         let all: Vec<_> = app.runtime.stickers().unwrap().iter().map(here).collect();
         assert_eq!(all, [("a".into(), true), ("expired".into(), false)]);
         assert_eq!(app.fake.sticker_downloads.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn my_own_chat_has_a_name() {
+        let me = Jid("me@s.whatsapp.net".into());
+        let own = Message {
+            chat: me.clone(),
+            sender: me,
+            from_me: true,
+            ..msg("note")
+        };
+        let app = App::new(incoming(vec![own, msg("1")]));
+        app.runtime.session().await;
+        let chats = app.runtime.chats().unwrap();
+        let name = |jid: &str| &chats.iter().find(|c| c.jid.0 == jid).unwrap().name;
+        assert_eq!(name("me@s.whatsapp.net"), OWN_CHAT);
+        assert_ne!(name(ANNA), OWN_CHAT);
+    }
+
+    #[tokio::test]
+    async fn a_chat_can_be_muted_for_a_while_or_always() {
+        let app = App::new(incoming(vec![msg("1")]));
+        app.runtime.session().await;
+        let muted = || app.runtime.chats().unwrap()[0].muted;
+        for (until, expected) in [
+            (Some(unix_now() + 60), true),
+            (Some(0), false),
+            (None, true),
+            (Some(unix_now() - 1), false),
+        ] {
+            app.runtime.set_muted(&anna(), until).await.unwrap();
+            assert_eq!(muted(), expected, "{until:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn the_gallery_has_pictures_or_files_newest_first() {
+        let file = |id: &str, kind, ts| Message {
+            kind,
+            ts,
+            ..pdf(id, "a.pdf")
+        };
+        let app = App::new(incoming(vec![
+            msg("text"),
+            file("photo", MessageKind::Image, 1),
+            file("video", MessageKind::Video, 2),
+            file("sticker", MessageKind::Sticker, 3),
+            pdf("pdf", "a.pdf"),
+        ]));
+        app.runtime.session().await;
+        let ids = |gallery| -> Vec<String> {
+            let found = app.runtime.gallery(&anna(), gallery).unwrap();
+            found.into_iter().map(|v| v.message.id).collect()
+        };
+        assert_eq!(ids(Gallery::Pictures), ["video", "photo"]);
+        assert_eq!(ids(Gallery::Files), ["pdf"]);
     }
 }

@@ -7,6 +7,7 @@
   import { Conversation } from './lib/conversation.svelte'
   import ConversationView from './lib/ConversationView.svelte'
   import QrScreen from './lib/QrScreen.svelte'
+  import Gallery from './lib/Gallery.svelte'
   import EmojiPicker from './lib/EmojiPicker.svelte'
   import { plain } from './lib/emojis'
   import { loadPicture } from './lib/pictures.svelte'
@@ -23,6 +24,10 @@
   let drafts = $state<Record<Jid, Draft>>({})
   /** The message picked with the keyboard to reply to. */
   let picked = $state<string | null>(null)
+  /** The message that was clicked: the next Ctrl+Space replies to it. */
+  let clicked = $state<string | null>(null)
+  let searching = $state(false)
+  let gallery = $state(false)
   /** A message that was searched for, marked for a moment. */
   let found = $state<string | null>(null)
   let photo = $state<string | null>(null)
@@ -31,6 +36,7 @@
   let list = $state<ChatList>()
   let view = $state<ConversationView>()
   let composer = $state<Composer>()
+  let media = $state<Gallery>()
   let emojis = $state<EmojiPicker>()
 
   const shown = $derived.by(() => {
@@ -46,6 +52,9 @@
   const offline = $derived(status?.type === 'connection' && status.data.state === 'disconnected' ? status.data : null)
   /** Nothing more arrives until the user does something. */
   const stopped = $derived(status?.type === 'qr' || status?.type === 'logged_out' || (!!offline && !offline.retry))
+
+  let going: string | null = null
+  let unmark: ReturnType<typeof setTimeout>
 
   // While chats are copied from the phone, changes come much faster than anyone can read.
   let listing = false
@@ -72,7 +81,9 @@
         if (open && (event.data.includes(open.chat) || chat?.is_group)) open.refresh()
         break
       case 'message_updated':
-        if (event.data.chat === open?.chat) open.update(event.data.id)
+        if (event.data.chat !== open?.chat) break
+        open.update(event.data.id)
+        media?.update(event.data.id)
         break
       case 'stickers_changed':
         composer?.refreshStickers()
@@ -90,8 +101,10 @@
   }
 
   async function openJid(jid: Jid) {
+    gallery = false
     if (open?.chat === jid) return composer?.focus()
-    picked = found = null
+    picked = found = clicked = null
+    searching = false
     drafts[jid] ??= { text: '', quote: null, files: [] }
     const conversation = new Conversation(jid)
     open = conversation
@@ -105,20 +118,28 @@
   /** Opens the chat of a message that was searched for, at that message. */
   async function openMessage(message: MessageView) {
     await openJid(message.chat)
+    await goTo(message)
+  }
+
+  /** Shows a message of the open chat. */
+  async function goTo(message: MessageView) {
+    gallery = false
     const conversation = open
     if (conversation?.chat !== message.chat) return
+    going = message.id
     await attempt('Could not go to the message', () => conversation.reach(message.ts))
-    if (open !== conversation) return
+    // Another one may have been asked for meanwhile.
+    if (open !== conversation || going !== message.id) return
     found = message.id
     await view?.center(message.id)
-    setTimeout(() => {
-      if (found === message.id) found = null
-    }, 3000)
+    clearTimeout(unmark)
+    unmark = setTimeout(() => (found = null), 3000)
   }
 
   function close() {
     open = null
-    picked = null
+    picked = clicked = null
+    searching = gallery = false
     attempt('Could not close the chat', closeChat)
   }
 
@@ -132,7 +153,7 @@
   }
 
   function quote(message: MessageView) {
-    picked = null
+    picked = clicked = null
     if (draft) draft.quote = message
     composer?.focus()
   }
@@ -162,6 +183,11 @@
 
   function escape() {
     if (photo) photo = null
+    else if (gallery) gallery = false
+    else if (searching) {
+      searching = false
+      composer?.focus()
+    } else if (clicked) clicked = null
     else if (filter) {
       filter = ''
       composer?.focus()
@@ -175,9 +201,20 @@
       if (e.key === 'Escape') photo = null
       return e.key === 'Escape'
     }
+    if (gallery && e.key !== 'Escape' && !e.ctrlKey && !e.altKey) return false
     const replyKey = e.ctrlKey && e.code === 'Space'
     if (picked && open && !e.altKey && (replyKey || !e.ctrlKey)) return pickKey(e, open.messages)
-    if (replyKey && open) {
+    if (e.ctrlKey && e.key.toLowerCase() === 'f' && open) {
+      gallery = false
+      if (searching) view?.focusSearch()
+      searching = true
+    } else if (replyKey && open) {
+      gallery = false
+      const chosen = open.messages.find((m) => m.id === clicked)
+      if (chosen) {
+        quote(chosen)
+        return true
+      }
       composer?.focus()
       pick(open.messages.find((m) => m.id === draft?.quote?.id) ?? open.messages.at(-1))
     } else if (e.ctrlKey && e.key.toLowerCase() === 'k') list?.focusFilter()
@@ -240,6 +277,18 @@
             {chat}
             conversation={open}
             selected={picked ?? found}
+            {clicked}
+            {searching}
+            onclicked={(message) => {
+              clicked = clicked === message.id ? null : message.id
+              if (!searching) composer?.focus()
+            }}
+            onsearch={(open) => {
+              searching = open
+              if (!open) composer?.focus()
+            }}
+            ongo={goTo}
+            onmedia={() => (gallery = true)}
             onreply={quote}
             onview={(src) => (photo = src)}
             onemoji={(button, pick, onclose) => emojis?.show(button, pick, { once: true, onclose })}
@@ -250,6 +299,11 @@
             <Composer bind:this={composer} chat={chat.jid} {draft} picking={!!picked} onemoji={(button, pick, onclose) => emojis?.show(button, pick, { onclose })} onsent={() => view?.toBottom()} />
           {/if}
         {/key}
+        {#if gallery}
+          {#key open}
+            <Gallery bind:this={media} chat={chat.jid} onview={(src) => (photo = src)} ongo={goTo} onclose={() => (gallery = false)} />
+          {/key}
+        {/if}
         {#if dropping}<div class="drop">Drop files to attach them</div>{/if}
       {:else}
         <p class="empty">Open a chat on the left, or press Ctrl+K to find one, or a message.</p>

@@ -2,6 +2,7 @@
   import { tick, untrack } from 'svelte'
   import { Virtualizer } from 'virtua/svelte'
   import type { Chat, MessageView } from './api'
+  import ChatSearch from './ChatSearch.svelte'
   import Avatar from './Avatar.svelte'
   import type { Conversation } from './conversation.svelte'
   import MessageBubble from './MessageBubble.svelte'
@@ -13,11 +14,18 @@
     conversation: Conversation
     /** The message picked with the keyboard to reply to. */
     selected: string | null
+    /** The message that was clicked: the next Ctrl+Space replies to it. */
+    clicked: string | null
+    searching: boolean
+    onclicked: (message: MessageView) => void
+    onsearch: (open: boolean) => void
+    ongo: (message: MessageView) => void
+    onmedia: () => void
     onreply: (message: MessageView) => void
     onview: (src: string) => void
     onemoji: ShowEmojis
   }
-  let { chat, conversation, selected, onreply, onview, onemoji }: Props = $props()
+  let { chat, conversation, selected, clicked, searching, onclicked, onsearch, ongo, onmedia, onreply, onview, onemoji }: Props = $props()
 
   interface Row {
     message: MessageView
@@ -39,6 +47,11 @@
   let list = $state<Virtualizer<Row>>()
   let atBottom = $state(true)
   let height = $state(0)
+
+  let search = $state<ChatSearch>()
+  export function focusSearch() {
+    search?.focus()
+  }
 
   /** Shows the newest message. Goes there twice, because sizes are known only once drawn. */
   export async function toBottom() {
@@ -91,7 +104,20 @@
   <header>
     <Avatar jid={chat.jid} name={chat.name} group={chat.is_group} />
     <h1 class="clip">{chat.name}</h1>
+    <button class="icon" title="Search in this chat (Ctrl+F)" aria-label="Search in this chat" onclick={() => onsearch(!searching)}>
+      <svg viewBox="0 0 24 24" width="20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round">
+        <circle cx="10.5" cy="10.5" r="6" /><path d="m15 15 5 5" />
+      </svg>
+    </button>
+    <button class="icon" title="Photos, videos and files" aria-label="Photos, videos and files" onclick={onmedia}>
+      <svg viewBox="0 0 24 24" width="21" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round">
+        <rect x="3.5" y="5" width="17" height="14" rx="2.5" /><circle cx="8.7" cy="10" r="1.5" /><path d="m4 17 5-4 3.5 2.7L16 12l4.5 4" />
+      </svg>
+    </button>
   </header>
+  {#if searching}
+    <ChatSearch bind:this={search} chat={chat.jid} {ongo} onclose={() => onsearch(false)} />
+  {/if}
   <div class="scroller" bind:this={scroller} bind:clientHeight={height}>
     <div class="space"></div>
     <Virtualizer bind:this={list} data={rows} getKey={(r) => r.message.id} scrollRef={scroller} shift={conversation.grewAtTop} onscroll={scrolled}>
@@ -102,6 +128,8 @@
             {message}
             showName={chat.is_group && !message.from_me && first}
             selected={message.id === selected}
+            clicked={message.id === clicked}
+            onclicked={() => onclicked(message)}
             onreply={() => onreply(message)}
             {onview}
             {onemoji}
@@ -134,11 +162,15 @@
     gap: 14px;
     flex: none;
     height: 60px;
-    padding: 0 24px;
+    padding: 0 14px 0 24px;
     background: var(--door);
     border-bottom: 1px solid var(--shelf);
   }
+  header .icon + .icon {
+    margin-left: -8px;
+  }
   h1 {
+    flex: 1;
     margin: 0;
     font: 600 20px/1.3 var(--name-font);
   }

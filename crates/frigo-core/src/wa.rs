@@ -120,6 +120,8 @@ pub trait WaClient: Send + Sync {
     /// Like everything below, also changes it on the user's phone.
     async fn set_pinned(&self, chat: &Jid, pinned: bool) -> Result<()>;
     async fn set_archived(&self, chat: &Jid, archived: bool) -> Result<()>;
+    /// `until` is in Unix seconds: 0 to hear the chat again, `i64::MAX` for always.
+    async fn set_muted(&self, chat: &Jid, until: i64) -> Result<()>;
     async fn leave_group(&self, group: &Jid) -> Result<()>;
     async fn logout(&self) -> Result<()>;
 }

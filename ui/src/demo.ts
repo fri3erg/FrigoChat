@@ -46,6 +46,7 @@ const store: Record<string, MessageView[]> = {
     ),
     message(GROUP, ADA, 'Ada', DAY + 900, { text: 'Who brings the *fridge*? See https://example.org/fridges, page 2.' }),
     message(GROUP, ADA, 'Ada', DAY + 800, { kind: { type: 'image' }, text: 'this one?', display: 'this one?', media: media('image/png', 90_000, 'ready', picture(900, 600, '#7fb7be')) }),
+    ...['#b56576', '#355070', '#6d597a', '#588157', '#e0a458'].map((c, i) => message(GROUP, BRUNO, 'Bruno', 2 * DAY + i * 60, { kind: { type: 'image' }, media: media('image/jpeg', 90_000, i === 2 ? 'failed' : 'ready', i === 2 ? null : picture(800, 800 - i * 90, c)) })),
     message(GROUP, BRUNO, 'Bruno', DAY + 700, { text: 'Too big 😅', reactions: [[ADA, '😂'], [ME, '😂'], [BRUNO, '👍']] }),
     message(GROUP, ME, 'Me', 5000, { text: 'I have a van', quoted_id: 'x', quoted: { from_me: false, sender_name: 'Ada', display: 'Who brings the fridge?' } }),
     message(GROUP, BRUNO, 'Bruno', 4000, { kind: { type: 'voice_note', secs: 12 }, display: '🎤 Voice note (0:12) — open on phone' }),
@@ -61,6 +62,7 @@ const store: Record<string, MessageView[]> = {
   ],
 }
 const plainChat = { pinned: false, archived: false, left: false }
+for (const all of Object.values(store)) all.sort((a, b) => a.ts - b.ts)
 const chats: Chat[] = [
   { jid: GROUP, name: 'Moving day', is_group: true, unread: 0, muted: false, ...plainChat, last_ts: now - 900, last_preview: 'Saturday at ten then. I need two people to carry it' },
   { jid: ADA, name: 'Ada', is_group: false, unread: 2, muted: false, ...plainChat, pinned: true, last_ts: now - 400, last_preview: '📞 Missed voice call — check phone' },
@@ -122,10 +124,12 @@ mockIPC(
       case 'get_picture': return args.jid === ADA ? picture(96, 96, '#c98b6b') : null
       case 'set_pinned': return change(args.chat, { pinned: args.pinned })
       case 'set_archived': return change(args.chat, { archived: args.archived, pinned: false })
+      case 'set_muted': return change(args.chat, { muted: args.until !== 0 })
+      case 'get_gallery': return (store[args.chat] ?? []).filter((m) => (args.gallery === 'files' ? ['document'] : ['image', 'video']).includes(m.kind.type)).reverse()
       case 'leave_group': return change(args.group, { left: true })
       case 'list_stickers': return { fetching: false, stickers: Object.entries(stickers).map(([hash, last_used]) => ({ hash, favorite: hash.startsWith('f'), last_used, local_path: hash === 'f7' ? null : hash })) }
       case 'fetch_stickers': return
-      case 'search_messages': return Object.values(store).flat().filter((m) => m.text?.toLowerCase().includes(args.query.toLowerCase())).sort((a, b) => b.ts - a.ts).slice(0, args.limit)
+      case 'search_messages': return Object.values(store).flat().filter((m) => (!args.chat || m.chat === args.chat) && m.text?.toLowerCase().includes(args.query.toLowerCase())).sort((a, b) => b.ts - a.ts).slice(0, args.limit)
       case 'get_sticker': {
         if (args.hash === 'f5') throw new Error('the demo lost this one')
         return picture(200, 200, `hsl(${args.hash.slice(1) * 37} 60% 55%)`)

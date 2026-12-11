@@ -208,11 +208,11 @@
     flex: 1;
     min-width: 0;
     max-height: 180px;
-    padding: 8px 12px;
+    padding: 8px 14px;
     resize: none;
     field-sizing: content;
-    border: 1px solid transparent;
-    border-radius: 8px;
+    border: 1px solid var(--shelf);
+    border-radius: 18px;
     background: var(--inside);
     outline: none;
     line-height: 1.35;

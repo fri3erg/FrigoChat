@@ -17,12 +17,14 @@
     /** In a group, above the first of several messages by one person. */
     showName: boolean
     selected: boolean
+    clicked: boolean
+    onclicked: () => void
     onreply: () => void
     onview: (src: string) => void
     onemoji: ShowEmojis
     onsize: () => void
   }
-  let { message, showName, selected, onreply, onview, onemoji, onsize }: Props = $props()
+  let { message, showName, selected, clicked, onclicked, onreply, onview, onemoji, onsize }: Props = $props()
 
   const kind = $derived(message.kind.type)
   const hasMedia = $derived(!!message.media && ['image', 'video', 'sticker', 'document'].includes(kind))
@@ -33,6 +35,12 @@
   const mine = $derived(message.reactions.find(([by]) => by === session.me)?.[1])
   const reactions = $derived([...new Set(message.reactions.map(([, emoji]) => emoji))])
 
+  function click(e: MouseEvent) {
+    // Not when it was for a link or a photo, or to select text.
+    if (e.detail !== 1 || (e.target as Element).closest('a, button, video') || getSelection()?.toString()) return
+    onclicked()
+  }
+
   let choosing = $state(false)
   /** Choosing the same one again takes it back. */
   function choose(emoji: string) {
@@ -42,7 +50,9 @@
 </script>
 
 <div class="row" class:mine={message.from_me}>
-  <div class="bubble" class:bare class:selected class:reacted={reactions.length}>
+  <!-- With the keyboard, messages are picked with Ctrl+Space and the arrows. -->
+  <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+  <div class="bubble" class:bare class:clicked onclick={click} class:selected class:reacted={reactions.length}>
     {#if showName}<div class="name" style:--hue={hue(message.sender)}>{message.sender_name}</div>{/if}
     {#if message.quoted_id}
       <div class="quote">
@@ -129,6 +139,9 @@
   }
   .bubble.reacted {
     margin-bottom: 18px;
+  }
+  .bubble.clicked {
+    box-shadow: 0 0 0 1.5px var(--green-ink);
   }
   .bubble.selected {
     outline: 3px solid var(--green);

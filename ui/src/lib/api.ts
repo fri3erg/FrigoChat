@@ -89,9 +89,12 @@ export const logout = () => invoke<void>('logout')
 export const listChats = () => invoke<Chat[]>('list_chats')
 export const getMessages = (chat: Jid, beforeTs: number | null, limit: number) =>
   invoke<MessageView[]>('get_messages', { chat, beforeTs, limit })
-/** Messages of any chat with these words, newest first. */
-export const searchMessages = (query: string, limit: number) =>
-  invoke<MessageView[]>('search_messages', { query, limit })
+/** Messages of one chat or of all with these words, newest first. */
+export const searchMessages = (query: string, chat: Jid | null, limit: number) =>
+  invoke<MessageView[]>('search_messages', { query, chat, limit })
+/** Every photo and video, or every file, of a chat. Newest first. */
+export const getGallery = (chat: Jid, gallery: 'pictures' | 'files') =>
+  invoke<MessageView[]>('get_gallery', { chat, gallery })
 export const getMessage = (chat: Jid, id: string) => invoke<MessageView | null>('get_message', { chat, id })
 export const openChat = (chat: Jid) => invoke<void>('open_chat', { chat })
 export const closeChat = () => invoke<void>('close_chat')
@@ -110,6 +113,8 @@ export const openMedia = (chat: Jid, id: string) => invoke<void>('open_media', {
 export const openLink = (url: string) => invoke<void>('open_link', { url })
 export const setPinned = (chat: Jid, pinned: boolean) => invoke<void>('set_pinned', { chat, pinned })
 export const setArchived = (chat: Jid, archived: boolean) => invoke<void>('set_archived', { chat, archived })
+/** `until` is in Unix seconds: 0 to hear the chat again, null for always. */
+export const setMuted = (chat: Jid, until: number | null) => invoke<void>('set_muted', { chat, until })
 export const leaveGroup = (group: Jid) => invoke<void>('leave_group', { group })
 /** The file of a profile picture, or null if there is none or it can't be had now. */
 export const getPicture = (jid: Jid) => invoke<string | null>('get_picture', { jid })

@@ -22,6 +22,12 @@
     box?.showModal()
   }
 
+  /** Opens it again in the same place, for a choice within a choice. */
+  export function next(entries: Item[]) {
+    items = entries
+    box?.showModal()
+  }
+
   function choose(item: Item) {
     box?.close()
     item.act()
