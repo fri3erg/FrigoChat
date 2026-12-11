@@ -23,7 +23,8 @@ pub fn store(conn: &Connection, msg: &Message) -> Result<Stored> {
         write(conn, msg)?;
         return Ok(Stored::New);
     };
-    if is_undecryptable(&old) && !is_undecryptable(msg) {
+    // Senders choose the ids of their messages, so it may be somebody else's.
+    if is_undecryptable(&old) && !is_undecryptable(msg) && old.from_me == msg.from_me {
         write(conn, msg)?;
         return Ok(Stored::Replaced);
     }

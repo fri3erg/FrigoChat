@@ -17,11 +17,13 @@ use crate::map;
 pub fn put_all(db: &mut Connection, sources: &[Source]) -> Result<()> {
     let tx = db.transaction()?;
     {
-        // A message that could not be read at first is replaced when it arrives again.
+        // A message that could not be read at first may arrive again. Nothing else is replaced: senders choose
+        // the ids of their messages, so one could take the place of a message by the user.
         let mut insert = tx.prepare_cached(
             "INSERT INTO message_source (chat, id, raw_chat, raw_sender, from_me, payload)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-             ON CONFLICT (chat, id) DO UPDATE SET payload = coalesce(excluded.payload, payload)",
+             ON CONFLICT (chat, id) DO UPDATE SET payload = excluded.payload
+                 WHERE payload IS NULL AND from_me = excluded.from_me",
         )?;
         for s in sources {
             let payload = s.payload.as_deref().map(crypto::protect).transpose()?;
@@ -316,6 +318,31 @@ mod tests {
             ]
         );
         assert_eq!(person, vec![batch("p@s.whatsapp.net", None, &["1", "2"])]);
+    }
+
+    #[test]
+    fn nobody_can_replace_what_is_known_of_a_message() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = frigo_core::db::open(&dir.path().join("t.db")).unwrap();
+        let chat = Jid("391@s.whatsapp.net".into());
+        let mut put = |id: &str, from_me, payload: Option<&[u8]>| {
+            let source = Source {
+                chat: chat.clone(),
+                id: id.into(),
+                raw_chat: chat.0.clone(),
+                raw_sender: chat.0.clone(),
+                from_me,
+                payload: payload.map(<[u8]>::to_vec),
+            };
+            put_all(&mut db, &[source]).unwrap();
+            get(&db, &chat, id).unwrap().unwrap().payload
+        };
+        // Senders choose the ids of their messages.
+        put("mine", true, Some(b"mine"));
+        assert_eq!(put("mine", false, Some(b"theirs")).unwrap(), b"mine");
+        put("unreadable", true, None);
+        assert_eq!(put("unreadable", false, Some(b"theirs")), None);
+        assert_eq!(put("unreadable", true, Some(b"mine")).unwrap(), b"mine");
     }
 
     #[test]

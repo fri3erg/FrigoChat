@@ -790,4 +790,18 @@ mod tests {
         );
         assert_eq!(db.apply(WaEvent::LoggedOut), vec![UiEvent::LoggedOut]);
     }
+
+    #[test]
+    fn an_unreadable_message_of_mine_is_not_replaced_by_somebody_else() {
+        let db = Db::new();
+        let mut unreadable = msg("1", NOW);
+        unreadable.from_me = true;
+        unreadable.kind = MessageKind::Unsupported {
+            type_name: UNDECRYPTABLE.into(),
+        };
+        unreadable.text = None;
+        db.apply(WaEvent::Message(unreadable.clone()));
+        db.apply(WaEvent::Message(msg("1", NOW)));
+        assert_eq!(db.message(ANNA, "1").kind, unreadable.kind);
+    }
 }
