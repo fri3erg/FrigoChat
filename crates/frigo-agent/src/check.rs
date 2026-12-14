@@ -132,19 +132,14 @@ impl Agent {
         if self.checking.swap(true, Ordering::SeqCst) {
             bail!("a check is running already");
         }
+        let before = self.applied_batch().unwrap_or(0);
         let token = self.start_check();
         let config = folder.join("mcp.json");
         let ran = self.run_claude(claude, mcp, folder, &config, &token).await;
         self.end_check();
         let _ = std::fs::remove_file(&config);
-        let (result, answer) = match ran {
-            Ok(Some(answer)) => ("done".to_string(), Ok(answer)),
-            Ok(None) => (
-                "timed out".to_string(),
-                Err(anyhow::anyhow!("the check took more than 5 minutes")),
-            ),
-            Err(e) => (format!("failed: {}", short(&e)), Err(e)),
-        };
+        let saved = self.applied_batch().unwrap_or(0) > before;
+        let (result, answer) = outcome(ran, saved);
         let stamped = self
             .runtime
             .with_writer(|conn| kv::put(conn, LAST_CHECK, unix_now().to_string().as_bytes()));
@@ -198,6 +193,23 @@ impl Agent {
     }
 }
 
+/// What a check that ended led to, for the activity list and the window. Claude may end well without having
+/// saved anything, when a tool was refused.
+fn outcome(ran: Result<Option<String>>, saved: bool) -> (String, Result<String>) {
+    match ran {
+        Ok(Some(answer)) if saved => ("done".into(), Ok(answer)),
+        Ok(Some(_)) => (
+            "failed: nothing was saved".into(),
+            Err(anyhow::anyhow!("the check ended without saving anything")),
+        ),
+        Ok(None) => (
+            "timed out".into(),
+            Err(anyhow::anyhow!("the check took more than 5 minutes")),
+        ),
+        Err(e) => (format!("failed: {}", short(&e)), Err(e)),
+    }
+}
+
 /// The first line of an error, without anything written in a chat.
 fn short(e: &anyhow::Error) -> String {
     e.to_string()
@@ -244,6 +256,15 @@ mod tests {
     #[test]
     fn a_check_is_not_due_while_one_runs() {
         assert!(!due(at(12, 0), None, Every::Hour, true));
+    }
+
+    #[test]
+    fn a_check_that_saved_nothing_is_not_done() {
+        assert_eq!(outcome(Ok(Some("Added 1.".into())), true).0, "done");
+        let (result, answer) = outcome(Ok(Some("Added 1.".into())), false);
+        assert_eq!(result, "failed: nothing was saved");
+        assert!(answer.is_err());
+        assert_eq!(outcome(Ok(None), false).0, "timed out");
     }
 
     #[test]

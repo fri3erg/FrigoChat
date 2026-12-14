@@ -171,6 +171,15 @@ impl Agent {
         Ok(())
     }
 
+    /// The number of the last batch saved with `apply`.
+    pub(crate) fn applied_batch(&self) -> Result<u64> {
+        self.runtime.with_writer(|conn| {
+            Ok(kv::get(conn, BATCH)?
+                .and_then(|v| String::from_utf8(v).ok()?.parse::<u64>().ok())
+                .unwrap_or(0))
+        })
+    }
+
     fn own_chat(&self) -> Result<Jid> {
         ensure!(self.settings()?.enabled, TURNED_OFF);
         self.runtime
