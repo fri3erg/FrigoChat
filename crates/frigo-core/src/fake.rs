@@ -142,6 +142,10 @@ impl WaClient for FakeWaClient {
         self.record(chat, format!("pinned {id} {secs:?}")).await
     }
 
+    async fn group_members(&self, _group: &Jid) -> Result<Vec<Jid>> {
+        Ok(["391", "392", "me"].map(|n| Jid(format!("{n}@s.whatsapp.net"))).to_vec())
+    }
+
     async fn create_poll(
         &self,
         chat: &Jid,

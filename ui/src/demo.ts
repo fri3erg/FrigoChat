@@ -152,6 +152,7 @@ mockIPC(
         const original = store[args.chat].find((m) => m.id === args.id)!
         return args.to.map((to: string) => sent(to, { kind: original.kind, text: original.text, display: original.display, media: original.media, forwarded: true }))
       }
+      case 'get_members': return args.group === GROUP ? [{ jid: ADA, tag: ADA.split('@')[0], name: 'Ada' }, { jid: BRUNO, tag: BRUNO.split('@')[0], name: 'Bruno' }, { jid: '390000000009@s.whatsapp.net', tag: '390000000009', name: '+390000000009' }] : []
       case 'create_poll': return sent(args.chat, { kind: { type: 'poll', question: args.question, options: args.options, multiple: args.multiple }, display: `📊 ${args.question}`, poll: { options: args.options.map((o: string) => [o, []]), mine: [] } })
       case 'vote': {
         const all = store[args.chat]

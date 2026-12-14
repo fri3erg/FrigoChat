@@ -12,7 +12,7 @@ use frigo_core::db::messages::Gallery;
 use frigo_core::db::pictures::{self, Known};
 use frigo_core::db::stickers::{self, Sticker};
 use frigo_core::db::views::{self, MessageView};
-use frigo_core::db::{self, chats, emojis, kv, messages, search};
+use frigo_core::db::{self, chats, contacts, emojis, kv, messages, search};
 use frigo_core::media::outgoing;
 use frigo_core::model::{Ack, Chat, Jid, MediaRef, MediaState, Message, MessageKind};
 use frigo_core::sync::{self, ConnState, UiEvent};
@@ -32,6 +32,15 @@ const DELETE_WITHIN_SECS: i64 = 2 * 86_400 + 12 * 3_600;
 const FORWARD_TO: usize = 5;
 const PIN_SECS: [u32; 3] = [86_400, 604_800, 2_592_000];
 const FORWARD_PAUSE: Duration = Duration::from_secs(1);
+/// Somebody who can be tagged in a group.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct Member {
+    pub jid: Jid,
+    /// What follows the `@` in the text of a message.
+    pub tag: String,
+    pub name: String,
+}
+
 const EVENTS_PER_TRANSACTION: usize = 200;
 const PARALLEL_DOWNLOADS: usize = 4;
 /// Pictures change rarely, and WhatsApp says when those of contacts do.
@@ -691,6 +700,26 @@ impl Runtime {
             Some(id) => self.message(chat, &id),
             None => Ok(None),
         }
+    }
+
+    /// The members of a group who can be tagged, by name, without the user.
+    pub async fn members(&self, group: &Jid) -> Result<Vec<Member>> {
+        ensure!(group.is_group(), "only people in groups can be tagged");
+        let members = self.client.group_members(group).await?;
+        let me = self.own_address();
+        let conn = lock(&self.reader);
+        let mut found = Vec::new();
+        for jid in members {
+            if Some(&jid) == me.as_ref() {
+                continue;
+            }
+            let tag = jid.0.split('@').next().unwrap_or_default().to_string();
+            let name = contacts::display_name(&conn, &jid)?;
+            found.push(Member { jid, tag, name });
+        }
+        // Saved names first, then the others, each by name.
+        found.sort_by_key(|m| (m.name.starts_with(['~', '+']), m.name.to_lowercase()));
+        Ok(found)
     }
 
     /// Sends a poll: a question with 2 to 12 different options.
@@ -1798,5 +1827,21 @@ mod tests {
         let shown = app.runtime.message(&anna(), "p").unwrap().unwrap();
         assert_eq!(shown.display, "📊 Old?");
         assert_eq!(shown.poll.unwrap().options.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn the_members_of_a_group_can_be_tagged() {
+        let app = App::new(incoming(vec![msg("1")]));
+        lock(&app.runtime.writer)
+            .execute(
+                "INSERT INTO contacts (jid, name, saved) VALUES ('391@s.whatsapp.net', 'Anna', 1)",
+                [],
+            )
+            .unwrap();
+        let group = Jid("7@g.us".into());
+        let members = app.runtime.members(&group).await.unwrap();
+        let shown: Vec<(&str, &str)> = members.iter().map(|m| (m.name.as_str(), m.tag.as_str())).collect();
+        assert_eq!(shown, [("Anna", "391"), ("+392", "392")], "not the user, names first");
+        assert!(app.runtime.members(&anna()).await.is_err(), "only in groups");
     }
 }

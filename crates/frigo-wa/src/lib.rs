@@ -72,6 +72,8 @@ struct Shared {
     db: Mutex<Option<Connection>>,
     /// The ways to download each of the user's stickers.
     stickers: Mutex<HashMap<String, Vec<proto::message::StickerMessage>>>,
+    /// Members of groups, asked once per run.
+    members: Mutex<HashMap<Jid, Vec<(whatsapp_rust::Jid, Jid)>>>,
     /// Messages that WhatsApp has not confirmed yet, by id.
     waiting: Mutex<HashMap<String, Waiting>>,
     running: AtomicBool,
@@ -98,6 +100,30 @@ impl WhatsAppRust {
             *db = Some(db::open(&self.db_path)?);
         }
         f(db.as_mut().expect("opened above"))
+    }
+
+/// The members of a group, as WhatsApp addresses them; asked once per run.
+    async fn members(&self, group: &Jid) -> Result<Vec<(whatsapp_rust::Jid, Jid)>> {
+        if let Some(known) = lock(&self.shared.members).get(group) {
+            return Ok(known.clone());
+        }
+        let raw: whatsapp_rust::Jid = group.0.parse().context("not a WhatsApp address")?;
+        let client = self.client()?;
+        let found = client.groups().fetch_metadata(&raw).await?;
+        let mut members = Vec::new();
+        for member in &found.participants {
+            let address = member.jid.to_non_ad();
+            // The app knows people by phone number.
+            let mut phone = member.phone_number.as_ref().map(|p| p.to_non_ad());
+            if phone.is_none() && address.is_lid() {
+                phone = (client.get_lid_pn_entry(&address).await.ok().flatten())
+                    .map(|e| whatsapp_rust::Jid::new(&*e.phone_number, whatsapp_rust::Server::Pn));
+            }
+            let app = Jid(phone.as_ref().unwrap_or(&address).to_string());
+            members.push((address, app));
+        }
+        lock(&self.shared.members).insert(group.clone(), members.clone());
+        Ok(members)
     }
 
     fn source(&self, chat: &Jid, id: &str) -> Result<Source> {
@@ -255,13 +281,26 @@ impl WaClient for WhatsAppRust {
         quoted: Option<&str>,
     ) -> Result<()> {
         let mut message = proto::Message::default();
-        match quoted {
-            None => message.conversation = Some(text.into()),
-            Some(quoted) => {
-                let body = message.extended_text_message.get_or_insert_default();
-                body.text = Some(text.into());
-                body.context_info = MessageField::some(self.quote(chat, quoted)?);
-            }
+        // People written as @ and their number are told that they were tagged.
+        let (text, tagged) = match chat.is_group() && text.contains('@') {
+            // Without the members it goes as it is: an @ may be part of an email address.
+            true => tag(text, &self.members(chat).await.unwrap_or_else(|e| {
+                tracing::warn!("could not get the members of a group: {e:#}");
+                Vec::new()
+            })),
+            false => (text.to_string(), Vec::new()),
+        };
+        if quoted.is_none() && tagged.is_empty() {
+            message.conversation = Some(text);
+        } else {
+            let body = message.extended_text_message.get_or_insert_default();
+            body.text = Some(text);
+            let mut context = match quoted {
+                Some(quoted) => self.quote(chat, quoted)?,
+                None => proto::ContextInfo::default(),
+            };
+            context.mentioned_jid = tagged.iter().map(ToString::to_string).collect();
+            body.context_info = MessageField::some(context);
         }
         self.send(chat, id, message).await
     }
@@ -453,6 +492,10 @@ impl WaClient for WhatsAppRust {
             Some(other) => bail!("WhatsApp pins for 1, 7 or 30 days, not {other} seconds"),
         };
         Ok(())
+    }
+
+    async fn group_members(&self, group: &Jid) -> Result<Vec<Jid>> {
+        Ok(self.members(group).await?.into_iter().map(|(_, app)| app).collect())
     }
 
     async fn create_poll(
@@ -1066,6 +1109,35 @@ async fn learn_chat_states(db_path: PathBuf, client: Arc<Client>) {
     }
 }
 
+/// People are written in the app's texts as `@` and their phone number; WhatsApp wants the address it knows
+/// them by in the group. Returns the text to send and the members tagged in it.
+fn tag(text: &str, members: &[(whatsapp_rust::Jid, Jid)]) -> (String, Vec<whatsapp_rust::Jid>) {
+    let mut sent = String::with_capacity(text.len());
+    let mut tagged = Vec::new();
+    let mut done = 0;
+    while let Some(at) = text[done..].find('@').map(|a| a + done) {
+        let end = (text[at + 1..].find(|c: char| !c.is_ascii_digit())).map_or(text.len(), |e| at + 1 + e);
+        let number = &text[at + 1..end];
+        // Not part of an email address.
+        let free = !text[..at].chars().next_back().is_some_and(char::is_alphanumeric);
+        let member = members.iter().find(|(_, app)| app.0.split('@').next() == Some(number));
+        sent.push_str(&text[done..at]);
+        match member {
+            Some((raw, _)) if free && !number.is_empty() => {
+                sent.push('@');
+                sent.push_str(&raw.user);
+                if !tagged.contains(raw) {
+                    tagged.push(raw.clone());
+                }
+            }
+            _ => sent.push_str(&text[at..end]),
+        }
+        done = end;
+    }
+    sent.push_str(&text[done..]);
+    (sent, tagged)
+}
+
 fn key(item: &InboundMessage) -> (String, String) {
     let source = &item.info.source;
     let from = format!("{} {}", source.chat, source.sender);
@@ -1084,4 +1156,24 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_members_written_after_an_at_are_tagged() {
+        let member = |raw: &str, app: &str| (raw.parse::<whatsapp_rust::Jid>().unwrap(), Jid(app.into()));
+        let members = [
+            member("111@lid", "391@s.whatsapp.net"),
+            member("222@s.whatsapp.net", "222@s.whatsapp.net"),
+            member("333@lid", "333@lid"),
+        ];
+        let (text, tagged) = tag("hi @391 and @222 @391, not 333 or @3911 or a@391.it @333", &members);
+        assert_eq!(text, "hi @111 and @222 @111, not 333 or @3911 or a@391.it @333");
+        let tagged: Vec<String> = tagged.iter().map(ToString::to_string).collect();
+        assert_eq!(tagged, ["111@lid", "222@s.whatsapp.net", "333@lid"]);
+        assert_eq!(tag("no one", &members), ("no one".into(), vec![]));
+    }
 }

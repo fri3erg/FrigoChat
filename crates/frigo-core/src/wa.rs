@@ -178,6 +178,8 @@ pub trait WaClient: Send + Sync {
     async fn forward(&self, chat: &Jid, id: &str, to: &Jid, new_id: &str) -> Result<()>;
     /// Pins a message at the top of a chat for everybody, for so many seconds; `None` unpins it.
     async fn pin_message(&self, chat: &Jid, id: &str, secs: Option<u32>) -> Result<()>;
+    /// The members of a group, the user too. Tagged in a text as `@` and their number.
+    async fn group_members(&self, group: &Jid) -> Result<Vec<Jid>>;
     /// Sends a poll. Returns its id.
     async fn create_poll(
         &self,

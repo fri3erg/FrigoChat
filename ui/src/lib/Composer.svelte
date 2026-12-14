@@ -13,15 +13,22 @@
     text: string
     quote: MessageView | null
     files: Attachment[]
+    /** People tagged in the text: `@` and the name shown, to `@` and what WhatsApp knows them by. */
+    tags?: Record<string, string>
   }
   /** Chats whose message is being sent. */
   export const busy = new SvelteSet<Jid>()
   export const attached = (path: string): Attachment => ({ path, name: path.split(/[\\/]/).pop() ?? path })
+  /** The text as it is sent: tagged people written by number. Longer names first, so one can't eat another. */
+  export const tagged = (text: string, tags: Record<string, string> = {}) =>
+    Object.keys(tags)
+      .sort((a, b) => b.length - a.length)
+      .reduce((text, shown) => text.replaceAll(shown, `@${tags[shown]}`), text)
 </script>
 
 <script lang="ts">
   import { open } from '@tauri-apps/plugin-dialog'
-  import { pasteImage, sendFile, sendSticker, sendText } from './api'
+  import { getMembers, pasteImage, sendFile, sendSticker, sendText, type Member } from './api'
   import { attempt, type ShowEmojis } from './session.svelte'
   import StickerTray from './StickerTray.svelte'
   import NewPoll from './NewPoll.svelte'
@@ -40,6 +47,10 @@
   let tray = $state<StickerTray>()
   let newPoll = $state<NewPoll>()
   let sending = $state(false)
+  /** The members of each group, asked once. */
+  const groups = new Map<Jid, Promise<Member[]>>()
+  /** Somebody being tagged: where the `@` is, and the members it could be. */
+  let tagging = $state<{ at: number; found: Member[]; chosen: number } | null>(null)
   const ready = $derived(!sending && (!!draft.text.trim() || draft.files.length > 0))
 
   export function refreshStickers() {
@@ -56,12 +67,15 @@
     sending = true
     busy.add(chat)
     const [to, from] = [chat, draft]
-    const { text, quote } = from
+    const { quote, tags } = from
+    const text = tagged(from.text, tags)
     const files = [...from.files]
     let accepted = false
     // Cleared at once, so the next message can be written; given back if this one is refused.
     from.text = ''
     from.quote = null
+    from.tags = {}
+    tagging = null
     await attempt('Could not send', async () => {
       if (!files.length) await sendText(to, text.trim(), quote?.id ?? null)
       for (const file of files) {
@@ -74,8 +88,9 @@
       accepted = true
     })
     if (!accepted) {
-      from.text = from.text ? `${text}\n${from.text}` : text
+      from.text = from.text ? `${unsent(text, tags)}\n${from.text}` : unsent(text, tags)
       from.quote ??= quote
+      from.tags = { ...tags, ...from.tags }
     }
     sending = false
     busy.delete(to)
@@ -117,7 +132,48 @@
     })
   }
 
+  /** A text given back as it was written. */
+  const unsent = (text: string, tags: Record<string, string> = {}) =>
+    Object.entries(tags).reduce((text, [shown, tag]) => text.replaceAll(`@${tag}`, shown), text)
+
+  /** In a group, an `@` right before the cursor lists the members to tag. */
+  async function typed() {
+    if (!chat.endsWith('@g.us')) return
+    const [to, cursor] = [chat, field.selectionStart]
+    const written = /(?:^|\s)@([^\s@]{0,30})$/.exec(field.value.slice(0, cursor))
+    if (!written) return (tagging = null)
+    if (!groups.has(to)) groups.set(to, getMembers(to).catch(() => (groups.delete(to), [])))
+    const members = await groups.get(to)!
+    const wanted = written[1].toLowerCase()
+    const found = members
+      .filter((m) => m.name.toLowerCase().replace(/^[~+]/, '').startsWith(wanted) || m.name.toLowerCase().includes(` ${wanted}`) || m.tag.startsWith(wanted))
+      .slice(0, 8)
+    if (to !== chat || field.selectionStart !== cursor) return
+    tagging = found.length ? { at: cursor - written[1].length - 1, found, chosen: 0 } : null
+  }
+
+  function tag(member: Member) {
+    if (!tagging) return
+    // People without a saved name are written by number, which needs nothing more.
+    const name = member.name.replace(/^~/, '')
+    const shown = /^\+\d+$/.test(name) ? `@${member.tag}` : `@${name}`
+    field.setRangeText(`${shown} `, tagging.at, field.selectionStart, 'end')
+    draft.text = field.value
+    if (shown !== `@${member.tag}`) draft.tags = { ...draft.tags, [shown]: member.tag }
+    tagging = null
+    field.focus()
+  }
+
   function keydown(e: KeyboardEvent) {
+    if (tagging && !e.isComposing) {
+      const moves: Record<string, number> = { ArrowDown: 1, ArrowUp: -1 }
+      if (e.key in moves) tagging.chosen = (tagging.chosen + moves[e.key] + tagging.found.length) % tagging.found.length
+      else if (e.key === 'Enter' || e.key === 'Tab') tag(tagging.found[tagging.chosen])
+      else if (e.key === 'Escape') tagging = null
+      else return
+      e.preventDefault()
+      return
+    }
     if (e.key !== 'Enter' || e.shiftKey || e.isComposing) return
     e.preventDefault()
     send()
@@ -159,6 +215,18 @@
       {/each}
     </ul>
   {/if}
+  {#if tagging}
+    <ul class="mentions" role="listbox" aria-label="Tag somebody">
+      {#each tagging.found as member, i (member.jid)}
+        <li role="option" aria-selected={i === tagging.chosen}>
+          <button type="button" tabindex="-1" onmousedown={(e) => e.preventDefault()} onclick={() => tag(member)}>
+            <span class="clip">{member.name}</span>
+            {#if !member.name.startsWith('+')}<small>+{member.tag}</small>{/if}
+          </button>
+        </li>
+      {/each}
+    </ul>
+  {/if}
   <div class="line">
     <button type="button" class="icon" title="Attach files" aria-label="Attach files" onclick={attach}>
       <svg viewBox="0 0 24 24" width="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
@@ -194,6 +262,9 @@
       placeholder={draft.files.length ? 'Add a caption' : 'Write a message'}
       aria-label="Message"
       onkeydown={keydown}
+      oninput={typed}
+      onclick={typed}
+      onblur={() => (tagging = null)}
       onpaste={paste}
     ></textarea>
     <button class="send" aria-label="Send" title="Send (Enter)" disabled={!ready}>
@@ -304,5 +375,42 @@
     height: 44px;
     object-fit: cover;
     border-radius: 4px;
+  }
+  /* The members to tag: a column, not the row of files above. */
+  ul.mentions {
+    flex-direction: column;
+    flex-wrap: nowrap;
+    gap: 0;
+    max-height: 260px;
+    padding: 4px;
+    border: 1px solid var(--shelf);
+    border-radius: 10px;
+    background: var(--theirs);
+  }
+  .mentions li {
+    max-width: none;
+    padding: 0;
+    background: none;
+  }
+  .mentions button {
+    display: flex;
+    align-items: baseline;
+    gap: 10px;
+    width: 100%;
+    padding: 7px 10px;
+    border: 0;
+    border-radius: 6px;
+    background: none;
+    color: var(--ink);
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+  }
+  .mentions [aria-selected='true'] button,
+  .mentions button:hover {
+    background: var(--open);
+  }
+  .mentions small {
+    color: var(--quiet);
   }
 </style>

@@ -194,6 +194,14 @@ export const forward = (chat: Jid, id: string, to: Jid[]) => invoke<MessageView[
 export const pinMessage = (chat: Jid, id: string, secs: number | null) => invoke<void>('pin_message', { chat, id, secs })
 /** The message pinned at the top of a chat, while it is. */
 export const getPinnedMessage = (chat: Jid) => invoke<MessageView | null>('get_pinned_message', { chat })
+/** Somebody who can be tagged in a group: written in a text as `@` and `tag`. */
+export interface Member {
+  jid: Jid
+  tag: string
+  name: string
+}
+/** The members of a group, without the user. */
+export const getMembers = (group: Jid) => invoke<Member[]>('get_members', { group })
 /** Sends a poll: a question with 2 to 12 different options. */
 export const createPoll = (chat: Jid, question: string, options: string[], multiple: boolean) =>
   invoke<MessageView>('create_poll', { chat, question, options, multiple })

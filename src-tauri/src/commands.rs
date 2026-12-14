@@ -192,6 +192,11 @@ pub async fn get_pinned_message(app: App<'_>, chat: Jid) -> Answer<Option<Messag
 }
 
 #[tauri::command]
+pub async fn get_members(app: App<'_>, group: Jid) -> Answer<Vec<frigo_runtime::Member>> {
+    answer(app.members(&group).await)
+}
+
+#[tauri::command]
 pub async fn create_poll(
     app: App<'_>,
     chat: Jid,

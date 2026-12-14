@@ -282,7 +282,8 @@
   }
 
   function keydown(e: KeyboardEvent) {
-    if (stopped || e.isComposing || document.querySelector('dialog[open]')) return
+    // The composer keeps the keys while it lists people to tag.
+    if (stopped || e.isComposing || document.querySelector('dialog[open], .mentions')) return
     if (!key(e)) return
     e.preventDefault()
     // The message box must not also send on this Enter.

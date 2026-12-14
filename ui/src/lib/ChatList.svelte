@@ -140,7 +140,12 @@
         placeholder="Search (Ctrl+K)"
         aria-label="Search chats and messages"
         spellcheck="false"
-        onkeydown={(e) => e.key === 'Enter' && openFirst()}
+        onkeydown={(e) => {
+          // Not also typed into the message box, which has the focus by then.
+          if (e.key !== 'Enter') return
+          e.preventDefault()
+          openFirst()
+        }}
       />
     </label>
     <button class="icon" title="Menu" aria-label="Menu" aria-haspopup="menu" onclick={mainMenu}>

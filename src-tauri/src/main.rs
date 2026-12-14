@@ -80,6 +80,7 @@ fn main() {
             commands::forward,
             commands::pin_message,
             commands::create_poll,
+            commands::get_members,
             commands::vote,
             commands::get_pinned_message,
             commands::get_picture,
