@@ -1,0 +1,419 @@
+//! The check's tools: the own chat's new messages and the to-do list. Only the own chat is ever read here.
+
+use anyhow::{Context, Result, bail, ensure};
+use chrono::{DateTime, Local, NaiveDate, NaiveDateTime};
+use frigo_core::db::todos::{self, NewTodo, State, Todo};
+use frigo_core::db::{kv, messages};
+use frigo_core::model::{Jid, Message, MessageKind};
+use frigo_core::placeholder::display_text;
+use frigo_core::unix_now;
+use serde::Deserialize;
+
+use crate::Agent;
+use crate::act::TURNED_OFF;
+
+const CURSOR: &str = "todo_cursor";
+const BATCH: &str = "todo_batch";
+const MOST_MESSAGES: usize = 50;
+const MOST_CHARS: usize = 500;
+/// With no cursor yet, the first check looks this far back.
+const FIRST_LOOK_SECS: i64 = 24 * 3600;
+pub const CATEGORIES: [&str; 3] = ["everyday", "ESN", "reminder"];
+pub(crate) const NOTHING_NEW: &str = "nothing new";
+
+/// A place in the own chat: a message's time and row.
+type Place = (i64, i64);
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Changes {
+    batch: u64,
+    #[serde(default)]
+    add: Vec<Add>,
+    #[serde(default)]
+    update: Vec<Update>,
+    #[serde(default)]
+    probably_done: Vec<ProbablyDone>,
+    #[serde(default)]
+    done: Vec<Done>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Add {
+    text: String,
+    category: String,
+    #[serde(default)]
+    due: Option<String>,
+    source: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Update {
+    id: i64,
+    #[serde(default)]
+    text: Option<String>,
+    #[serde(default)]
+    category: Option<String>,
+    /// `null` clears it.
+    #[serde(default, deserialize_with = "present")]
+    due: Option<Option<String>>,
+    source: String,
+}
+
+fn present<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Option<String>>, D::Error> {
+    Option::<String>::deserialize(d).map(Some)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProbablyDone {
+    id: i64,
+    evidence: String,
+    source: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Done {
+    id: i64,
+    source: String,
+}
+
+/// Whether the check is shown this message at all.
+fn offered(m: &Message) -> bool {
+    let text = m.text.as_deref().unwrap_or_default().trim_start();
+    let request = text
+        .get(..7)
+        .is_some_and(|start| start.eq_ignore_ascii_case("@claude"));
+    let unseen = matches!(&m.kind, MessageKind::Deleted)
+        || matches!(&m.kind, MessageKind::Unsupported { type_name } if type_name == "view_once");
+    !(request || text.starts_with('🤖') || unseen)
+}
+
+fn cut(text: &str) -> String {
+    let flat = text.replace("\r\n", "\n").replace('\n', " ⏎ ");
+    match flat.char_indices().nth(MOST_CHARS) {
+        Some((at, _)) => format!("{}…", &flat[..at]),
+        None => flat,
+    }
+}
+
+/// `HH:MM` today, with the day otherwise.
+fn when(ts: i64) -> String {
+    let Some(at) = DateTime::from_timestamp(ts, 0) else {
+        return "?".into();
+    };
+    let at = at.with_timezone(&Local);
+    match at.date_naive() == Local::now().date_naive() {
+        true => at.format("%H:%M").to_string(),
+        false => at.format("%a %-d %b %H:%M").to_string(),
+    }
+}
+
+fn valid_due(due: &str) -> Result<()> {
+    let ok = NaiveDate::parse_from_str(due, "%Y-%m-%d").is_ok()
+        || NaiveDateTime::parse_from_str(due, "%Y-%m-%dT%H:%M").is_ok();
+    ensure!(ok, "due {due:?} must be YYYY-MM-DD or YYYY-MM-DDTHH:MM");
+    Ok(())
+}
+
+fn valid_category(category: &str) -> Result<()> {
+    ensure!(
+        CATEGORIES.contains(&category),
+        "category {category:?} must be one of {}",
+        CATEGORIES.join(", ")
+    );
+    Ok(())
+}
+
+fn todo_line(t: &Todo) -> String {
+    let mut line = format!("t{} [{}] {}", t.id, t.category, cut(&t.text));
+    if let Some(due) = &t.due {
+        line += &format!(" (due {due})");
+    }
+    if t.state == State::ProbablyDone {
+        line += &format!(
+            " — probably done: {}",
+            t.evidence.as_deref().unwrap_or_default()
+        );
+    }
+    line
+}
+
+impl Agent {
+    fn own_chat(&self) -> Result<Jid> {
+        ensure!(self.settings()?.enabled, TURNED_OFF);
+        self.runtime
+            .own_address()
+            .context("FrigoChat doesn't know the user's own number yet")
+    }
+
+    fn cursor(&self) -> Result<Place> {
+        self.runtime.with_writer(|conn| {
+            let stored = kv::get(conn, CURSOR)?.and_then(|v| String::from_utf8(v).ok());
+            let parsed = stored.as_deref().and_then(|s| {
+                let (ts, row) = s.split_once(':')?;
+                Some((ts.parse().ok()?, row.parse().ok()?))
+            });
+            Ok(parsed.unwrap_or((unix_now() - FIRST_LOOK_SECS, 0)))
+        })
+    }
+
+    /// The new messages offered to the check, at most 50, and the place up to which they were looked at.
+    fn new_messages(&self, own: &Jid) -> Result<(Vec<Message>, Option<Place>)> {
+        let start = self.cursor()?;
+        let rows = self
+            .runtime
+            .with_writer(|conn| messages::after_place(conn, own, start, 10_000))?;
+        let (mut shown, mut bound) = (Vec::new(), None);
+        for (row, message) in rows {
+            if shown.len() == MOST_MESSAGES {
+                break;
+            }
+            bound = Some((message.ts, row));
+            if offered(&message) {
+                shown.push(message);
+            }
+        }
+        Ok((shown, bound))
+    }
+
+    /// Whether the own chat has anything new for the check.
+    pub fn has_new(&self) -> Result<bool> {
+        let own = self.own_chat()?;
+        Ok(!self.new_messages(&own)?.0.is_empty())
+    }
+
+    pub fn inbox(&self) -> Result<String> {
+        let own = self.own_chat()?;
+        let (shown, bound) = self.new_messages(&own)?;
+        if shown.is_empty() {
+            self.log_as("check", "inbox", None, "0 messages".into(), "ok");
+            return Ok(NOTHING_NEW.into());
+        }
+        let (applied, open) = self.runtime.with_writer(|conn| {
+            let applied = kv::get(conn, BATCH)?
+                .and_then(|v| String::from_utf8(v).ok()?.parse::<u64>().ok())
+                .unwrap_or(0);
+            Ok((applied, todos::listed(conn)?))
+        })?;
+        let number = applied + 1;
+        *self.pending.lock().unwrap_or_else(|e| e.into_inner()) = bound.map(|b| (number, b));
+        let mut lines = vec![
+            format!(
+                "batch {number} | now {}",
+                Local::now().format("%A %Y-%m-%d %H:%M")
+            ),
+            "Own chat (everyday):".into(),
+        ];
+        lines.extend(shown.iter().map(|m| self.message_line(m)));
+        lines.push("Open to-dos:".into());
+        lines.extend(open.iter().map(todo_line));
+        if open.is_empty() {
+            lines.push("none".into());
+        }
+        self.log_as(
+            "check",
+            "inbox",
+            None,
+            format!("{} messages", shown.len()),
+            "ok",
+        );
+        Ok(lines.join("\n"))
+    }
+
+    fn message_line(&self, m: &Message) -> String {
+        let who = if m.forwarded { "↪ forwarded" } else { "You" };
+        let text = display_text(&m.kind, m.text.as_deref());
+        format!(
+            "{} {} {who}: {}",
+            self.refs.message(&m.chat, &m.id),
+            when(m.ts),
+            cut(&text)
+        )
+    }
+
+    /// The own chat around a message.
+    pub fn context(&self, message: &str, before: u32, after: u32) -> Result<String> {
+        let own = self.own_chat()?;
+        let (chat, id) = self.message_of(message)?;
+        ensure!(chat == own, "the check reads only the user's own chat");
+        let ts = self
+            .runtime
+            .message(&chat, &id)?
+            .context("this message is gone")?
+            .message
+            .ts;
+        let mut all = self.runtime.messages(&own, Some(ts), before.min(30))?;
+        all.extend(
+            self.runtime
+                .messages_after(&own, ts - 1, after.min(30) + 1)?,
+        );
+        let lines: Vec<String> = all
+            .iter()
+            .map(|v| &v.message)
+            .filter(|m| offered(m))
+            .map(|m| self.message_line(m))
+            .collect();
+        self.log_as(
+            "check",
+            "context",
+            None,
+            format!("{} messages", lines.len()),
+            "ok",
+        );
+        Ok(lines.join("\n"))
+    }
+
+    /// The message a source names, which must be in the own chat.
+    fn source(&self, own: &Jid, name: &str) -> Result<Message> {
+        let (chat, id) = self.refs.find_message(name).with_context(|| {
+            format!("unknown source {name:?}: use a reference from the inbox or context")
+        })?;
+        ensure!(
+            &chat == own,
+            "source {name:?} is not in the user's own chat"
+        );
+        Ok(self
+            .runtime
+            .message(&chat, &id)?
+            .with_context(|| format!("source {name:?} is gone"))?
+            .message)
+    }
+
+    pub fn apply(&self, json: &str) -> Result<String> {
+        let own = self.own_chat()?;
+        let changes: Changes = serde_json::from_str(json)
+            .context("changes must be the JSON object the tool describes")?;
+        let applied = self.runtime.with_writer(|conn| {
+            Ok(kv::get(conn, BATCH)?
+                .and_then(|v| String::from_utf8(v).ok()?.parse::<u64>().ok())
+                .unwrap_or(0))
+        })?;
+        if changes.batch <= applied {
+            self.log_as(
+                "check",
+                "apply",
+                None,
+                format!("batch {}", changes.batch),
+                "already applied",
+            );
+            return Ok(format!(
+                "Batch {} was already applied: nothing changed.",
+                changes.batch
+            ));
+        }
+        let pending = *self.pending.lock().unwrap_or_else(|e| e.into_inner());
+        let Some((number, bound)) = pending.filter(|(n, _)| *n == changes.batch) else {
+            bail!("unknown batch {}: call inbox first", changes.batch);
+        };
+        // Checked before anything is written.
+        for add in &changes.add {
+            ensure!(!add.text.trim().is_empty(), "a to-do needs text");
+            valid_category(&add.category)?;
+            add.due.as_deref().map(valid_due).transpose()?;
+            self.source(&own, &add.source)?;
+        }
+        for update in &changes.update {
+            update.category.as_deref().map(valid_category).transpose()?;
+            if let Some(Some(due)) = &update.due {
+                valid_due(due)?;
+            }
+            self.source(&own, &update.source)?;
+        }
+        for item in &changes.probably_done {
+            ensure!(
+                !item.evidence.trim().is_empty(),
+                "to-do t{} needs evidence to be probably done",
+                item.id
+            );
+            self.source(&own, &item.source)?;
+        }
+        for item in &changes.done {
+            let source = self.source(&own, &item.source)?;
+            ensure!(
+                !source.forwarded,
+                "to-do t{}: {} is a forwarded message, somebody else's words; mark it probably_done instead",
+                item.id,
+                item.source
+            );
+            ensure!(
+                source.from_me,
+                "to-do t{}: only the user's own message can mark it done",
+                item.id
+            );
+        }
+        let now = unix_now();
+        let counts = self.runtime.with_writer(|conn| {
+            let tx = conn.unchecked_transaction()?;
+            let listed = |id: i64| -> Result<()> {
+                let todo = todos::get(&tx, id)?.with_context(|| format!("no to-do t{id}"))?;
+                ensure!(
+                    matches!(todo.state, State::Open | State::ProbablyDone),
+                    "to-do t{id} is closed"
+                );
+                Ok(())
+            };
+            let mut added = 0;
+            for add in &changes.add {
+                let (_, id) = self.refs.find_message(&add.source).context("source")?;
+                let new = NewTodo {
+                    text: add.text.trim(),
+                    category: &add.category,
+                    due: add.due.as_deref(),
+                    source_chat: &own,
+                    source_id: &id,
+                };
+                added += usize::from(todos::add(&tx, &new, now)?.is_some());
+            }
+            for update in &changes.update {
+                listed(update.id)?;
+                let due = update.due.as_ref().map(|d| d.as_deref());
+                todos::update(
+                    &tx,
+                    update.id,
+                    update.text.as_deref(),
+                    update.category.as_deref(),
+                    due,
+                    now,
+                )?;
+            }
+            for item in &changes.probably_done {
+                listed(item.id)?;
+                todos::set_state(
+                    &tx,
+                    item.id,
+                    State::ProbablyDone,
+                    Some(item.evidence.trim()),
+                    now,
+                )?;
+            }
+            for item in &changes.done {
+                listed(item.id)?;
+                todos::set_state(&tx, item.id, State::Done, None, now)?;
+            }
+            kv::put(&tx, CURSOR, format!("{}:{}", bound.0, bound.1).as_bytes())?;
+            kv::put(&tx, BATCH, number.to_string().as_bytes())?;
+            tx.commit()?;
+            Ok(added)
+        });
+        let added = match counts {
+            Ok(added) => added,
+            Err(e) => {
+                self.log_as("check", "apply", None, format!("batch {number}"), "refused");
+                return Err(e);
+            }
+        };
+        *self.pending.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        let (u, p, d) = (
+            changes.update.len(),
+            changes.probably_done.len(),
+            changes.done.len(),
+        );
+        let summary = format!("added {added}, updated {u}, probably done {p}, done {d}");
+        self.log_as("check", "apply", None, summary.clone(), "ok");
+        Ok(format!("Applied: {summary}."))
+    }
+}

@@ -233,6 +233,25 @@ pub fn after(conn: &Connection, chat: &Jid, after_ts: i64, limit: u32) -> Result
     .collect()
 }
 
+/// The messages after a place `(ts, rowid)`, with their row number; oldest first.
+pub fn after_place(
+    conn: &Connection,
+    chat: &Jid,
+    place: (i64, i64),
+    limit: u32,
+) -> Result<Vec<(i64, Message)>> {
+    conn.prepare_cached(&format!(
+        "SELECT rowid, {COLUMNS} FROM messages WHERE chat = ?1 AND (ts > ?2 OR (ts = ?2 AND rowid > ?3))
+         ORDER BY ts, rowid LIMIT ?4"
+    ))?
+    .query_map((&chat.0, place.0, place.1, limit), |r| Ok((r.get::<_, i64>(0)?, read(r))))?
+    .map(|row| {
+        let (number, msg) = row?;
+        Ok((number, with_reactions(conn, msg?)?))
+    })
+    .collect()
+}
+
 /// What the media gallery of a chat shows.
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
 #[serde(rename_all = "snake_case")]

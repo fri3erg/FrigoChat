@@ -69,16 +69,39 @@ impl Agent {
 
     /// Never pass on what was written, or names of files.
     pub(crate) fn log(&self, action: &str, chat: Option<&Jid>, detail: String, result: &str) {
-        if let Err(e) = self.note(action, chat, detail, result) {
+        self.log_as("pc", action, chat, detail, result)
+    }
+
+    /// Like [`Self::log`], for another caller.
+    pub(crate) fn log_as(
+        &self,
+        caller: &str,
+        action: &str,
+        chat: Option<&Jid>,
+        detail: String,
+        result: &str,
+    ) {
+        if let Err(e) = self.note_as(caller, action, chat, detail, result) {
             tracing::error!("could not note what the assistant did: {e:#}");
         }
     }
 
     /// Like [`Self::log`]. Returns the number of the entry.
     fn note(&self, action: &str, chat: Option<&Jid>, detail: String, result: &str) -> Result<i64> {
+        self.note_as("pc", action, chat, detail, result)
+    }
+
+    fn note_as(
+        &self,
+        caller: &str,
+        action: &str,
+        chat: Option<&Jid>,
+        detail: String,
+        result: &str,
+    ) -> Result<i64> {
         let entry = Entry {
             ts: unix_now(),
-            caller: "pc".into(),
+            caller: caller.into(),
             action: action.into(),
             chat: chat.cloned(),
             detail,

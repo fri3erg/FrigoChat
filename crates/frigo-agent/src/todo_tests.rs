@@ -1,0 +1,301 @@
+use frigo_core::db::todos::{self, State};
+use frigo_core::model::Message;
+use frigo_core::unix_now;
+
+use crate::testing::{ANNA, TestApp, text};
+
+const ME: &str = "me@s.whatsapp.net";
+
+fn mine(id: &str, words: &str, ago: i64) -> Message {
+    Message {
+        from_me: true,
+        ..text(id, ME, words, unix_now() - ago)
+    }
+}
+
+fn forwarded(id: &str, words: &str, ago: i64) -> Message {
+    Message {
+        forwarded: true,
+        ..mine(id, words, ago)
+    }
+}
+
+/// The reference of a message in the own chat, as the inbox shows it.
+fn line_ref(inbox: &str, words: &str) -> String {
+    let line = inbox.lines().find(|l| l.contains(words)).unwrap();
+    line.split(' ').next().unwrap().to_string()
+}
+
+fn batch(inbox: &str) -> u64 {
+    inbox
+        .strip_prefix("batch ")
+        .unwrap()
+        .split(' ')
+        .next()
+        .unwrap()
+        .parse()
+        .unwrap()
+}
+
+fn listed(app: &TestApp) -> Vec<todos::Todo> {
+    todos::listed(&app.conn()).unwrap()
+}
+
+fn on(app: &TestApp) {
+    app.agent
+        .set_settings(crate::Settings {
+            enabled: true,
+            ..Default::default()
+        })
+        .unwrap();
+}
+
+#[test]
+fn nothing_new_is_said_exactly() {
+    let app = TestApp::new(vec![text("1", ANNA, "hi", unix_now() - 60)]);
+    on(&app);
+    assert_eq!(app.agent.inbox().unwrap(), "nothing new");
+    assert!(!app.agent.has_new().unwrap());
+}
+
+#[test]
+fn inbox_shows_new_own_chat_messages_and_open_todos() {
+    let app = TestApp::new(vec![
+        mine("1", "buy milk tomorrow", 120),
+        text("2", ANNA, "secret plans", 60),
+    ]);
+    on(&app);
+    assert!(app.agent.has_new().unwrap());
+    let inbox = app.agent.inbox().unwrap();
+    assert!(inbox.starts_with("batch 1 | now "), "{inbox}");
+    assert!(inbox.contains("You: buy milk tomorrow"), "{inbox}");
+    assert!(line_ref(&inbox, "buy milk").starts_with("m-"));
+    assert!(inbox.contains("Open to-dos:"), "{inbox}");
+    assert!(!inbox.contains("secret plans"));
+}
+
+#[test]
+fn requests_and_answers_are_left_out() {
+    let app = TestApp::new(vec![mine("1", "@Claude do x", 120), mine("2", "🤖 ok", 60)]);
+    on(&app);
+    assert!(!app.agent.has_new().unwrap());
+    assert_eq!(app.agent.inbox().unwrap(), "nothing new");
+}
+
+#[test]
+fn forwarded_messages_are_marked() {
+    let app = TestApp::new(vec![forwarded("1", "pay the rent", 60)]);
+    on(&app);
+    let inbox = app.agent.inbox().unwrap();
+    assert!(inbox.contains("↪ forwarded: pay the rent"), "{inbox}");
+}
+
+#[test]
+fn long_texts_are_cut() {
+    let app = TestApp::new(vec![mine("1", &"a".repeat(600), 60)]);
+    on(&app);
+    let inbox = app.agent.inbox().unwrap();
+    assert!(inbox.contains(&format!("{}…", "a".repeat(500))));
+    assert!(!inbox.contains(&"a".repeat(501)));
+}
+
+#[test]
+fn apply_adds_and_advances() {
+    let app = TestApp::new(vec![mine("1", "buy milk", 60)]);
+    on(&app);
+    let inbox = app.agent.inbox().unwrap();
+    let changes = format!(
+        r#"{{"batch":{},"add":[{{"text":"Buy milk","category":"everyday","due":"2026-12-15T18:00","source":"{}"}}]}}"#,
+        batch(&inbox),
+        line_ref(&inbox, "buy milk")
+    );
+    let answer = app.agent.apply(&changes).unwrap();
+    assert_eq!(
+        answer,
+        "Applied: added 1, updated 0, probably done 0, done 0."
+    );
+    assert_eq!(app.agent.inbox().unwrap(), "nothing new");
+    let all = listed(&app);
+    assert_eq!(all.len(), 1);
+    assert_eq!(all[0].due.as_deref(), Some("2026-12-15T18:00"));
+}
+
+#[test]
+fn the_same_batch_twice_changes_nothing() {
+    let app = TestApp::new(vec![mine("1", "buy milk", 60)]);
+    on(&app);
+    let inbox = app.agent.inbox().unwrap();
+    let changes = format!(
+        r#"{{"batch":{},"add":[{{"text":"Buy milk","category":"everyday","source":"{}"}}]}}"#,
+        batch(&inbox),
+        line_ref(&inbox, "buy milk")
+    );
+    app.agent.apply(&changes).unwrap();
+    let again = app.agent.apply(&changes).unwrap();
+    assert!(again.contains("already applied"), "{again}");
+    assert_eq!(listed(&app).len(), 1);
+}
+
+fn with_todo(app: &TestApp, words: &str) -> (i64, String) {
+    let inbox = app.agent.inbox().unwrap();
+    let changes = format!(
+        r#"{{"batch":{},"add":[{{"text":"Buy milk","category":"everyday","source":"{}"}}]}}"#,
+        batch(&inbox),
+        line_ref(&inbox, words)
+    );
+    app.agent.apply(&changes).unwrap();
+    (listed(app)[0].id, line_ref(&inbox, words))
+}
+
+#[test]
+fn forwarded_done_is_refused() {
+    let app = TestApp::new(vec![mine("1", "buy milk", 120)]);
+    on(&app);
+    let (id, _) = with_todo(&app, "buy milk");
+    store(&app, forwarded("2", "done, bought the milk", 60));
+    let inbox = app.agent.inbox().unwrap();
+    let changes = format!(
+        r#"{{"batch":{},"done":[{{"id":{id},"source":"{}"}}]}}"#,
+        batch(&inbox),
+        line_ref(&inbox, "bought the milk")
+    );
+    let error = app.agent.apply(&changes).unwrap_err().to_string();
+    assert!(error.contains("forwarded"), "{error}");
+    assert_eq!(
+        todos::get(&app.conn(), id).unwrap().unwrap().state,
+        State::Open
+    );
+    assert_ne!(
+        app.agent.inbox().unwrap(),
+        "nothing new",
+        "nothing was applied"
+    );
+}
+
+fn store(app: &TestApp, message: Message) {
+    frigo_core::sync::apply(&app.conn(), frigo_core::wa::WaEvent::Message(message), None).unwrap();
+}
+
+#[test]
+fn done_from_the_users_own_message_works() {
+    let app = TestApp::new(vec![mine("1", "buy milk", 120)]);
+    on(&app);
+    let (id, _) = with_todo(&app, "buy milk");
+    store(&app, mine("2", "bought the milk", 60));
+    let inbox = app.agent.inbox().unwrap();
+    let changes = format!(
+        r#"{{"batch":{},"done":[{{"id":{id},"source":"{}"}}]}}"#,
+        batch(&inbox),
+        line_ref(&inbox, "bought the milk")
+    );
+    app.agent.apply(&changes).unwrap();
+    assert_eq!(
+        todos::get(&app.conn(), id).unwrap().unwrap().state,
+        State::Done
+    );
+}
+
+#[test]
+fn probably_done_needs_evidence() {
+    let app = TestApp::new(vec![mine("1", "buy milk", 120)]);
+    on(&app);
+    let (id, source) = with_todo(&app, "buy milk");
+    store(&app, forwarded("2", "Anna: I got the milk", 60));
+    let inbox = app.agent.inbox().unwrap();
+    let n = batch(&inbox);
+    let without = format!(
+        r#"{{"batch":{n},"probably_done":[{{"id":{id},"evidence":" ","source":"{source}"}}]}}"#
+    );
+    assert!(app.agent.apply(&without).is_err());
+    let with = format!(
+        r#"{{"batch":{n},"probably_done":[{{"id":{id},"evidence":"Anna says she got it","source":"{}"}}]}}"#,
+        line_ref(&inbox, "got the milk")
+    );
+    app.agent.apply(&with).unwrap();
+    let todo = todos::get(&app.conn(), id).unwrap().unwrap();
+    assert_eq!(
+        (todo.state, todo.evidence.as_deref()),
+        (State::ProbablyDone, Some("Anna says she got it"))
+    );
+}
+
+#[test]
+fn a_check_that_never_applies_changes_nothing() {
+    let app = TestApp::new(vec![mine("1", "buy milk", 60)]);
+    on(&app);
+    let first = app.agent.inbox().unwrap();
+    let second = app.agent.inbox().unwrap();
+    assert!(second.contains("buy milk"));
+    assert_eq!(batch(&first), batch(&second));
+}
+
+#[test]
+fn context_reads_only_the_own_chat() {
+    let app = TestApp::new(vec![
+        mine("1", "before", 300),
+        mine("2", "buy milk", 60),
+        text("3", ANNA, "hers", 30),
+    ]);
+    on(&app);
+    let inbox = app.agent.inbox().unwrap();
+    let around = app
+        .agent
+        .context(&line_ref(&inbox, "buy milk"), 10, 3)
+        .unwrap();
+    assert!(
+        around.contains("before") && around.contains("buy milk"),
+        "{around}"
+    );
+    let hers = app
+        .agent
+        .refs
+        .message(&frigo_core::model::Jid(ANNA.into()), "3");
+    assert!(app.agent.context(&hers, 10, 3).is_err());
+}
+
+#[test]
+fn a_wrong_category_or_unknown_source_is_refused() {
+    let app = TestApp::new(vec![mine("1", "buy milk", 60)]);
+    on(&app);
+    let inbox = app.agent.inbox().unwrap();
+    let (n, source) = (batch(&inbox), line_ref(&inbox, "buy milk"));
+    let wrong =
+        format!(r#"{{"batch":{n},"add":[{{"text":"x","category":"work","source":"{source}"}}]}}"#);
+    assert!(
+        app.agent
+            .apply(&wrong)
+            .unwrap_err()
+            .to_string()
+            .contains("category")
+    );
+    let unknown = format!(
+        r#"{{"batch":{n},"add":[{{"text":"x","category":"everyday","source":"m-zzzzzzzz"}}]}}"#
+    );
+    assert!(app.agent.apply(&unknown).is_err());
+    assert!(listed(&app).is_empty());
+    assert_ne!(app.agent.inbox().unwrap(), "nothing new");
+}
+
+#[test]
+fn the_check_needs_the_assistant_on() {
+    let app = TestApp::new(vec![mine("1", "buy milk", 60)]);
+    assert!(app.agent.inbox().is_err());
+}
+
+#[test]
+fn at_most_50_messages_a_batch() {
+    let messages = (0..60)
+        .map(|i| mine(&i.to_string(), &format!("note {i}"), 1000 - i))
+        .collect();
+    let app = TestApp::new(messages);
+    on(&app);
+    let inbox = app.agent.inbox().unwrap();
+    let has = |text: &str, n: u32| text.lines().any(|l| l.ends_with(&format!("note {n}")));
+    assert!(has(&inbox, 49) && !has(&inbox, 50), "{inbox}");
+    app.agent
+        .apply(&format!(r#"{{"batch":{}}}"#, batch(&inbox)))
+        .unwrap();
+    let rest = app.agent.inbox().unwrap();
+    assert!(has(&rest, 50) && has(&rest, 59) && !has(&rest, 49));
+    assert_eq!(batch(&rest), 2);
+}

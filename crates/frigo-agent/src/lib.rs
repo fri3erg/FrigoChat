@@ -10,6 +10,9 @@ mod refs;
 mod show;
 #[cfg(test)]
 mod testing;
+mod todo;
+#[cfg(test)]
+mod todo_tests;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -65,6 +68,8 @@ pub struct Agent {
     last_send: tokio::sync::Mutex<Option<Instant>>,
     /// The largest file to send.
     most_bytes: u64,
+    /// The batch the check was shown last, and the place in the own chat it ends at.
+    pending: std::sync::Mutex<Option<(u64, (i64, i64))>>,
 }
 
 impl Agent {
@@ -76,6 +81,7 @@ impl Agent {
             refs: Refs::default(),
             last_send: tokio::sync::Mutex::default(),
             most_bytes: 100_000_000,
+            pending: std::sync::Mutex::default(),
         })
     }
 }
