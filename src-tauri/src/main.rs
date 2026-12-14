@@ -76,6 +76,7 @@ fn main() {
             commands::open_media,
             commands::open_link,
             commands::react,
+            commands::delete_for_everyone,
             commands::get_picture,
             commands::set_pinned,
             commands::set_archived,

@@ -417,6 +417,19 @@ impl WaClient for WhatsAppRust {
         Ok(())
     }
 
+    async fn delete_for_everyone(&self, chat: &Jid, id: &str) -> Result<()> {
+        let source = self.source(chat, id)?;
+        let (raw_chat, raw_sender) = (source.raw_chat.parse()?, source.raw_sender.parse()?);
+        let target = MessageRef::new(
+            &raw_chat,
+            MessageId::new(id)?,
+            Some(&raw_sender),
+            source.from_me,
+        )?;
+        self.client()?.revoke_message(&target).await?;
+        Ok(())
+    }
+
     async fn react(&self, chat: &Jid, id: &str, emoji: &str) -> Result<()> {
         let source = self.source(chat, id)?;
         let (raw_chat, raw_sender) = (source.raw_chat.parse()?, source.raw_sender.parse()?);

@@ -30,6 +30,9 @@ pub fn display_text(kind: &MessageKind, text: Option<&str>) -> String {
             (true, false) => "📞 Video call".into(),
         },
         MessageKind::Deleted => "🚫 Deleted message".into(),
+        MessageKind::Unsupported { type_name } if type_name == "view_once" => {
+            "👁 View-once message — open on phone".into()
+        }
         MessageKind::Unsupported { .. } => "Unsupported message — open on phone".into(),
     }
 }

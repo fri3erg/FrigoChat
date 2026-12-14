@@ -155,6 +155,8 @@ pub trait WaClient: Send + Sync {
     async fn download_sticker(&self, hash: &str, dest: &Path) -> Result<()>;
     async fn download_media(&self, msg: &Message, dest: &Path) -> Result<()>;
     async fn mark_read(&self, chat: &Jid, ids: &[String]) -> Result<()>;
+    /// Takes back one of the user's own messages, for everybody in the chat.
+    async fn delete_for_everyone(&self, chat: &Jid, id: &str) -> Result<()>;
     /// An empty `emoji` removes the reaction.
     async fn react(&self, chat: &Jid, id: &str, emoji: &str) -> Result<()>;
     /// `known` is the id of the picture already stored.

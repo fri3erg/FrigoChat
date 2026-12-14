@@ -145,6 +145,13 @@ mockIPC(
         { ts: now - 200, action: 'read_chat', name: 'Moving day', detail: '30 messages', result: 'ok' },
         { ts: now - 90_000, action: 'find_chats', name: null, detail: '3 chats', result: 'ok' },
       ]
+      case 'delete_for_everyone': {
+        const all = store[args.chat]
+        const i = all.findIndex((m) => m.id === args.id)
+        all[i] = { ...all[i], kind: { type: 'deleted' }, text: null, display: '🚫 Deleted message', media: null }
+        say({ type: 'message_updated', data: { chat: args.chat, id: args.id } })
+        return
+      }
       case 'answer_desk': return void ((window as any).answers ??= []).push([args.id, args.answer])
       case 'desk_ready': return
       case 'leave_group': return change(args.group, { left: true })

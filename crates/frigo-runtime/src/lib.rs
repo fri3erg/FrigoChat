@@ -26,6 +26,8 @@ use tokio::sync::{Notify, Semaphore};
 const OWN_CHAT: &str = "Me (notes to self)";
 /// Where the user's address is kept, for when there is no connection.
 const OWN_ADDRESS: &str = "own_address";
+/// How long WhatsApp lets a message be deleted for everybody.
+const DELETE_WITHIN_SECS: i64 = 2 * 86_400 + 12 * 3_600;
 const EVENTS_PER_TRANSACTION: usize = 200;
 const PARALLEL_DOWNLOADS: usize = 4;
 /// Pictures change rarely, and WhatsApp says when those of contacts do.
@@ -617,6 +619,25 @@ impl Runtime {
         if let Err(e) = stored {
             tracing::error!("could not update a sent message: {e:#}");
         }
+    }
+
+    /// Takes back one of the user's own messages, for everybody, while WhatsApp still allows it.
+    pub async fn delete_for_everyone(&self, chat: &Jid, id: &str) -> Result<()> {
+        let message = messages::get(&lock(&self.reader), chat, id)?.context("no such message")?;
+        ensure!(
+            message.from_me,
+            "only your own messages can be deleted for everybody"
+        );
+        ensure!(
+            unix_now() - message.ts < DELETE_WITHIN_SECS,
+            "too old: WhatsApp no longer lets it be deleted for everybody"
+        );
+        self.client.delete_for_everyone(chat, id).await?;
+        self.apply(WaEvent::Deleted {
+            chat: chat.clone(),
+            id: id.into(),
+            by: message.sender,
+        })
     }
 
     /// An empty `emoji` takes the reaction back.
@@ -1471,5 +1492,36 @@ mod tests {
         };
         let (_, message) = tokio::join!(app.runtime.session(), stored);
         assert_eq!(message.text.as_deref(), Some("text 1"));
+    }
+
+    #[tokio::test]
+    async fn only_my_recent_messages_can_be_deleted_for_everyone() {
+        let mine = |id: &str, ago: i64| Message {
+            from_me: true,
+            sender: Jid("me@s.whatsapp.net".into()),
+            ts: unix_now() - ago,
+            ..msg(id)
+        };
+        let app = App::new(incoming(vec![
+            msg("theirs"),
+            mine("old", 3 * 86_400),
+            mine("new", 60),
+        ]));
+        app.runtime.session().await;
+        for (id, why) in [("theirs", "only your own"), ("old", "too old")] {
+            let error = app
+                .runtime
+                .delete_for_everyone(&anna(), id)
+                .await
+                .unwrap_err();
+            assert!(error.to_string().contains(why), "{error}");
+        }
+        app.runtime
+            .delete_for_everyone(&anna(), "new")
+            .await
+            .unwrap();
+        assert_eq!(app.message("new").kind, MessageKind::Deleted);
+        let recorded = app.fake.sent.lock().unwrap().clone();
+        assert_eq!(recorded, [(anna(), "deleted new".to_string())]);
     }
 }

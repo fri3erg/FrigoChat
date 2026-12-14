@@ -134,6 +134,10 @@ impl WaClient for FakeWaClient {
         Ok(())
     }
 
+    async fn delete_for_everyone(&self, chat: &Jid, id: &str) -> Result<()> {
+        self.record(chat, format!("deleted {id}")).await
+    }
+
     async fn react(&self, _chat: &Jid, _id: &str, _emoji: &str) -> Result<()> {
         Ok(())
     }

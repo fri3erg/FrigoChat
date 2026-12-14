@@ -5,8 +5,16 @@ use whatsapp_rust::download::Downloadable;
 use whatsapp_rust::prelude::MessageExt;
 use whatsapp_rust::waproto::whatsapp as wa;
 
+/// Photos and videos to be seen once, on the phone: the sender doesn't want a copy kept anywhere.
+const VIEW_ONCE: &str = "view_once";
+
 /// Anything unknown becomes [`MessageKind::Unsupported`], so it still shows up in the chat.
 pub fn to_kind(msg: &wa::Message) -> MessageKind {
+    if msg.is_view_once() {
+        return MessageKind::Unsupported {
+            type_name: VIEW_ONCE.into(),
+        };
+    }
     let m = msg.get_base_message();
     if image(m).is_some() {
         return MessageKind::Image;
@@ -71,6 +79,9 @@ pub fn text(msg: &wa::Message) -> Option<String> {
 }
 
 pub fn media(msg: &wa::Message) -> Option<MediaRef> {
+    if msg.is_view_once() {
+        return None;
+    }
     let m = msg.get_base_message();
     if let Some(s) = sticker(m) {
         let mime = s.mimetype.clone().unwrap_or_else(|| "image/webp".into());
@@ -102,6 +113,9 @@ fn not_downloaded(mime: String, size: Option<u64>) -> MediaRef {
 
 /// The part of the message the library can download.
 pub fn downloadable(msg: &wa::Message) -> Option<&dyn Downloadable> {
+    if msg.is_view_once() {
+        return None;
+    }
     let m = msg.get_base_message();
     if let Some(i) = image(m) {
         return Some(i);
@@ -422,5 +436,32 @@ mod tests {
             .sender_key_distribution_message
             .get_or_insert_default();
         assert!(is_content(&first));
+    }
+
+    #[test]
+    fn a_view_once_photo_is_never_shown_or_fetched() {
+        let once = msg(|m| {
+            let image = m.image_message.get_or_insert_default();
+            image.view_once = Some(true);
+            image.direct_path = Some("/p".into());
+            image.media_key = Some(vec![1].into());
+        });
+        let wrapped = msg(|m| {
+            let inner = m.view_once_message_v2.get_or_insert_default();
+            inner
+                .message
+                .get_or_insert_default()
+                .video_message
+                .get_or_insert_default();
+        });
+        for message in [once, wrapped] {
+            let kind = MessageKind::Unsupported {
+                type_name: "view_once".into(),
+            };
+            assert_eq!(to_kind(&message), kind);
+            assert_eq!(media(&message), None);
+            assert!(downloadable(&message).is_none());
+            assert!(is_content(&message));
+        }
     }
 }

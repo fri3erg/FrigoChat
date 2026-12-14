@@ -183,5 +183,7 @@ export const sendSticker = (chat: Jid, hash: string, quoted: string | null) =>
 /** The emojis picked last, newest first. */
 export const getEmojiRecents = () => invoke<string[]>('get_emoji_recents')
 export const emojiUsed = (emoji: string) => invoke<void>('emoji_used', { emoji })
+/** Takes back one of the user's own messages, for everybody. */
+export const deleteForEveryone = (chat: Jid, id: string) => invoke<void>('delete_for_everyone', { chat, id })
 /** An empty emoji takes the reaction back. */
 export const react = (chat: Jid, id: string, emoji: string) => invoke<void>('react', { chat, id, emoji })

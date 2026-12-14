@@ -1,9 +1,10 @@
 <script lang="ts">
   import { getCurrentWebview } from '@tauri-apps/api/webview'
   import { onMount } from 'svelte'
-  import { answerDesk, closeChat, getMe, getMessage, getStatus, listChats, deskReady, onAgentAsk, onAgentAskExpired, onAgentDraft, onEvent, onOpenChat, openChat, type Chat, type Jid, type MessageView, type UiEvent, type Wanted } from './lib/api'
+  import { answerDesk, closeChat, deleteForEveryone, getMe, getMessage, getStatus, listChats, deskReady, onAgentAsk, onAgentAskExpired, onAgentDraft, onEvent, onOpenChat, openChat, type Chat, type Jid, type MessageView, type UiEvent, type Wanted } from './lib/api'
   import { actions } from './lib/actions.svelte'
   import Menu from './lib/Menu.svelte'
+  import Question from './lib/Question.svelte'
   import AskToSend from './lib/AskToSend.svelte'
   import ChatList from './lib/ChatList.svelte'
   import Composer, { attached, busy, type Draft } from './lib/Composer.svelte'
@@ -44,6 +45,16 @@
   let asking = $state<AskToSend>()
   let messageMenu = $state<Menu>()
   actions.menu = (e, items) => messageMenu?.show(e, items)
+  let question = $state<Question>()
+  actions.remove = (message) => {
+    const shown = message.display.length > 80 ? `${message.display.slice(0, 79)}…` : message.display
+    question?.ask({
+      title: 'Delete for everybody?',
+      text: `“${shown}” will be replaced by “Deleted message” for everybody in this chat.`,
+      action: 'Delete for everybody',
+      act: () => attempt('Could not delete it', () => deleteForEveryone(message.chat, message.id)),
+    })
+  }
 
   const shown = $derived.by(() => {
     const wanted = plain(filter).trim()
@@ -340,6 +351,7 @@
 <EmojiPicker bind:this={emojis} />
 <AskToSend bind:this={asking} />
 <Menu bind:this={messageMenu} />
+<Question bind:this={question} />
 
 {#if photo}
   <div class="photo" role="dialog" aria-label="Photo">

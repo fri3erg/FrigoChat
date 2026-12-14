@@ -171,6 +171,11 @@ pub async fn paste_image(request: Request<'_>) -> Answer<String> {
 }
 
 #[tauri::command]
+pub async fn delete_for_everyone(app: App<'_>, chat: Jid, id: String) -> Answer<()> {
+    answer(app.delete_for_everyone(&chat, &id).await)
+}
+
+#[tauri::command]
 pub async fn react(app: App<'_>, chat: Jid, id: String, emoji: String) -> Answer<()> {
     answer(app.react(&chat, &id, &emoji).await)
 }
