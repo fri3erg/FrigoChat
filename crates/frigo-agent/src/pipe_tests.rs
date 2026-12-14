@@ -38,11 +38,21 @@ struct Claude {
 
 impl Claude {
     fn new(name: &str, start_app: impl Fn() -> Result<()> + Send + Sync + 'static) -> Self {
+        Self::with_token(name, start_app, None)
+    }
+
+    fn with_token(
+        name: &str,
+        start_app: impl Fn() -> Result<()> + Send + Sync + 'static,
+        token: Option<String>,
+    ) -> Self {
         let (ours, theirs) = duplex(1 << 20);
         let name = name.to_string();
         tokio::spawn(async move {
             let (input, output) = split(theirs);
-            forward(input, output, &name, start_app).await.unwrap();
+            forward(input, output, &name, start_app, token)
+                .await
+                .unwrap();
         });
         let (from, to) = split(ours);
         Self {
@@ -200,4 +210,35 @@ async fn a_second_app_cannot_take_the_pipe() {
 fn the_name_belongs_to_the_user() {
     let name = name().unwrap();
     assert!(name.starts_with(r"\\.\pipe\FrigoChat-S-1-5-"), "{name}");
+}
+
+#[tokio::test]
+async fn the_token_reaches_the_app() {
+    let (app, name) = (app(), new_name());
+    let server = start(&app, &name);
+    let token = app.agent.start_check();
+    let mut check = Claude::with_token(&name, || panic!("the app is running"), Some(token));
+    check.say(1, "tools/list", json!({})).await;
+    let list = check.hear().await;
+    let tools: Vec<&str> = list["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(tools, ["inbox", "context", "apply"]);
+    assert_eq!(
+        said(&check.call(2, "inbox", json!({})).await),
+        "nothing new"
+    );
+    let refused = check.call(3, "find_chats", json!({})).await;
+    assert_eq!(refused["result"]["isError"], true);
+
+    let mut stranger =
+        Claude::with_token(&name, || panic!("the app is running"), Some("f".repeat(64)));
+    let refused = stranger.call(1, "inbox", json!({})).await;
+    assert_eq!(refused["result"]["isError"], true);
+    let refused = stranger.call(2, "find_chats", json!({})).await;
+    assert_eq!(refused["result"]["isError"], true);
+    server.abort();
 }

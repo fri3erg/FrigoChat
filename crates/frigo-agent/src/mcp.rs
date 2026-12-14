@@ -4,8 +4,8 @@ use anyhow::{Context, Result, anyhow, bail, ensure};
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
 
-use crate::Agent;
 use crate::act::TURNED_OFF;
+use crate::{Agent, Caller};
 
 const INSTRUCTIONS: &str = r#"FrigoChat is the user's WhatsApp on this PC.
 - Find a chat with find_chats first; the other tools take its reference (c-…). If more than one fits, ask the user.
@@ -16,6 +16,12 @@ const INSTRUCTIONS: &str = r#"FrigoChat is the user's WhatsApp on this PC.
 - Read only the chats the request is about.
 - If a send is not confirmed, don't repeat it. Tell the user.
 - Files: give full paths. find_files searches Desktop, Documents and Downloads. get_file gives you the file of a message."#;
+const CHECK_INSTRUCTIONS: &str = "FrigoChat's to-do check: read the user's own chat with inbox, look around a message \
+with context, and save the changes to the to-do list with apply.";
+/// The only tools of the check, which nobody else may use.
+pub(crate) const CHECK_TOOLS: [&str; 3] = ["inbox", "context", "apply"];
+/// The first line of a connection from the check, with its token.
+pub(crate) const CALLER: &str = "frigo/caller";
 /// Tools that change nothing, so that a call can be repeated.
 const READING: [&str; 5] = [
     "find_chats",
@@ -57,11 +63,17 @@ impl Request {
 
     pub fn can_be_repeated(&self) -> bool {
         let tool = self.params["name"].as_str();
-        tool.is_some_and(|t| READING.contains(&t))
+        // A batch is applied only once.
+        tool.is_some_and(|t| READING.contains(&t) || CHECK_TOOLS.contains(&t))
+    }
+
+    /// The token of the check, if this is the line that gives it.
+    pub fn token(&self) -> Option<Option<&str>> {
+        (self.method == CALLER).then(|| self.params["token"].as_str())
     }
 
     /// The answer to everything but the use of a tool.
-    pub fn answer_without_app(&self) -> Option<String> {
+    pub fn answer_without_app(&self, check: bool) -> Option<String> {
         let id = self.id.as_ref()?;
         Some(match self.method.as_str() {
             "initialize" => result(
@@ -70,11 +82,14 @@ impl Request {
                     "protocolVersion": self.params["protocolVersion"].as_str().unwrap_or("2025-06-18"),
                     "capabilities": { "tools": {} },
                     "serverInfo": { "name": "frigochat", "version": env!("CARGO_PKG_VERSION") },
-                    "instructions": INSTRUCTIONS,
+                    "instructions": if check { CHECK_INSTRUCTIONS } else { INSTRUCTIONS },
                 }),
             ),
             "ping" => result(id, json!({})),
-            "tools/list" => result(id, json!({ "tools": tools() })),
+            "tools/list" => result(
+                id,
+                json!({ "tools": if check { check_tools() } else { tools() } }),
+            ),
             _ => error(id, -32601, "there is no such method"),
         })
     }
@@ -89,17 +104,22 @@ fn result(id: &Value, result: Value) -> String {
 }
 
 impl Agent {
-    /// Takes one message and returns the answer, if it needs one. Nothing is remembered between two.
+    /// Takes one message from an assistant at the PC and returns the answer, if it needs one.
     pub async fn answer(&self, line: &str) -> Option<String> {
+        self.answer_as(line, Caller::Pc).await
+    }
+
+    /// Like [`Self::answer`], for any caller. Nothing is remembered between two.
+    pub async fn answer_as(&self, line: &str, caller: Caller) -> Option<String> {
         let request = match Request::parse(line) {
             Ok(request) => request,
             Err(refusal) => return Some(refusal),
         };
         if !request.is_for_app() {
-            return request.answer_without_app();
+            return request.answer_without_app(caller != Caller::Pc);
         }
         let id = request.id?;
-        let (text, failed) = match self.call(request.params).await {
+        let (text, failed) = match self.call(request.params, caller).await {
             Ok(text) => (text, false),
             Err(e) => (format!("{e:#}"), true),
         };
@@ -110,9 +130,16 @@ impl Agent {
         ))
     }
 
-    async fn call(&self, mut params: Value) -> Result<String> {
-        ensure!(self.settings()?.enabled, TURNED_OFF);
+    async fn call(&self, mut params: Value, caller: Caller) -> Result<String> {
         let tool = params["name"].as_str().unwrap_or_default().to_string();
+        let for_check = CHECK_TOOLS.contains(&tool.as_str());
+        match caller {
+            Caller::Nobody => bail!("this connection's token is not valid: nothing is allowed"),
+            Caller::Check if !for_check => bail!("the check may use only inbox, context and apply"),
+            Caller::Pc if for_check => bail!("there is no tool {tool}"),
+            _ => {}
+        }
+        ensure!(self.settings()?.enabled, TURNED_OFF);
         let mut args = Args(match params["arguments"].take() {
             Value::Object(args) => args,
             Value::Null => Map::new(),
@@ -187,6 +214,22 @@ impl Agent {
                 self.change_chat(&chat, mute.as_deref(), pinned, archived)
                     .await
             }
+            "inbox" => {
+                args.end()?;
+                self.inbox()
+            }
+            "context" => {
+                let message: String = args.need("message")?;
+                let before: Option<u32> = args.take("before")?;
+                let after: Option<u32> = args.take("after")?;
+                args.end()?;
+                self.context(&message, before.unwrap_or(10), after.unwrap_or(3))
+            }
+            "apply" => {
+                let changes: Value = args.need("changes")?;
+                args.end()?;
+                self.apply(&changes.to_string())
+            }
             other => bail!("there is no tool {other}"),
         }
     }
@@ -217,6 +260,63 @@ impl Args {
             None => Ok(()),
         }
     }
+}
+
+fn check_tools() -> Value {
+    let tool = |name: &str, about: &str, args: Value, needed: &[&str]| {
+        json!({
+            "name": name,
+            "description": about,
+            "inputSchema": { "type": "object", "properties": args, "required": needed, "additionalProperties": false },
+        })
+    };
+    let source =
+        json!({ "type": "string", "description": "Reference of the message it comes from, m-…" });
+    let item = |fields: Value, needed: &[&str]| {
+        json!({ "type": "array", "items": {
+            "type": "object", "properties": fields, "required": needed, "additionalProperties": false } })
+    };
+    let category = json!({ "type": "string", "enum": crate::todo::CATEGORIES });
+    let due =
+        json!({ "type": ["string", "null"], "description": "YYYY-MM-DD or YYYY-MM-DDTHH:MM" });
+    json!([
+        tool(
+            "inbox",
+            "The new messages of the user's own chat, the batch number, and the open to-dos.",
+            json!({}),
+            &[]
+        ),
+        tool(
+            "context",
+            "Messages of the own chat around one message.",
+            json!({
+                "message": { "type": "string", "description": "Reference of a message, m-…" },
+                "before": { "type": "integer", "minimum": 0, "maximum": 30 },
+                "after": { "type": "integer", "minimum": 0, "maximum": 30 },
+            }),
+            &["message"],
+        ),
+        tool(
+            "apply",
+            "Saves the changes for a batch, all or nothing. Call it once per batch, even with no changes.",
+            json!({ "changes": {
+                "type": "object",
+                "properties": {
+                    "batch": { "type": "integer" },
+                    "add": item(json!({ "text": { "type": "string" }, "category": category, "due": due, "source": source }),
+                        &["text", "category", "source"]),
+                    "update": item(json!({ "id": { "type": "integer" }, "text": { "type": "string" },
+                        "category": category, "due": due, "source": source }), &["id", "source"]),
+                    "probably_done": item(json!({ "id": { "type": "integer" }, "evidence": { "type": "string" },
+                        "source": source }), &["id", "evidence", "source"]),
+                    "done": item(json!({ "id": { "type": "integer" }, "source": source }), &["id", "source"]),
+                },
+                "required": ["batch"],
+                "additionalProperties": false,
+            } }),
+            &["changes"],
+        ),
+    ])
 }
 
 fn tools() -> Value {
@@ -339,8 +439,8 @@ fn tools() -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Settings;
     use crate::testing::{ANNA, TestApp, text};
+    use crate::{Caller, Settings};
 
     pub fn on(app: &TestApp) {
         let settings = Settings {
@@ -454,6 +554,84 @@ mod tests {
             assert_eq!(answer, (TURNED_OFF.into(), true));
         }
         assert!(app.agent.activity(10).unwrap().is_empty());
+        assert!(app.fake.sent.lock().unwrap().is_empty());
+    }
+
+    async fn call_as(
+        app: &TestApp,
+        caller: Caller,
+        tool: &str,
+        arguments: Value,
+    ) -> (String, bool) {
+        let line = json!({ "jsonrpc": "2.0", "id": 7, "method": "tools/call",
+                           "params": { "name": tool, "arguments": arguments } });
+        let answer = app
+            .agent
+            .answer_as(&line.to_string(), caller)
+            .await
+            .unwrap();
+        let answer: Value = serde_json::from_str(&answer).unwrap();
+        let result = &answer["result"];
+        (
+            result["content"][0]["text"].as_str().unwrap().into(),
+            result["isError"].as_bool().unwrap(),
+        )
+    }
+
+    #[tokio::test]
+    async fn the_check_can_use_only_its_three_tools() {
+        let app = TestApp::new(vec![text("1", ANNA, "a", 1)]);
+        on(&app);
+        let chat = app.chat(ANNA);
+        for (tool, arguments) in [
+            ("send", json!({ "chat": chat, "text": "a" })),
+            ("read_chat", json!({ "chat": chat })),
+            ("find_files", json!({ "query": "x" })),
+        ] {
+            let (text, failed) = call_as(&app, Caller::Check, tool, arguments).await;
+            assert!(failed, "{tool}: {text}");
+        }
+        assert!(app.fake.sent.lock().unwrap().is_empty());
+        let (text, failed) = call_as(&app, Caller::Check, "inbox", json!({})).await;
+        assert_eq!((text.as_str(), failed), ("nothing new", false));
+        let changes = json!({ "changes": { "batch": 1 } });
+        let (text, failed) = call_as(&app, Caller::Check, "apply", changes).await;
+        assert!(failed && text.contains("call inbox"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn the_pc_cannot_use_the_check_tools() {
+        let app = TestApp::new(vec![]);
+        on(&app);
+        for tool in ["inbox", "context", "apply"] {
+            let (text, failed) = call(&app, tool, json!({})).await;
+            assert!(
+                failed && text.contains("there is no tool"),
+                "{tool}: {text}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_wrong_or_ended_token_gives_nothing() {
+        let app = TestApp::new(vec![text("1", ANNA, "a", 1)]);
+        on(&app);
+        let token = app.agent.start_check();
+        assert_eq!(token.len(), 64);
+        assert_eq!(app.agent.caller(Some(&token)), Caller::Check);
+        assert_eq!(
+            app.agent.caller(Some("0".repeat(64).as_str())),
+            Caller::Nobody
+        );
+        assert_eq!(app.agent.caller(None), Caller::Pc);
+        app.agent.end_check();
+        assert_eq!(app.agent.caller(Some(&token)), Caller::Nobody);
+        assert_ne!(app.agent.start_check(), token);
+        for tool in ["inbox", "find_chats", "send"] {
+            let arguments = json!({ "chat": app.chat(ANNA), "text": "a" });
+            let (text, failed) = call_as(&app, Caller::Nobody, tool, arguments).await;
+            assert!(failed, "{tool}: {text}");
+        }
         assert!(app.fake.sent.lock().unwrap().is_empty());
     }
 }

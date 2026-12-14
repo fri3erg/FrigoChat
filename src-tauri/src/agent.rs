@@ -194,7 +194,7 @@ pub fn forward() -> ! {
         .and_then(|tokio| {
             let (input, output) = (tokio::io::stdin(), tokio::io::stdout());
             let name = pipe::name()?;
-            tokio.block_on(pipe::forward(input, output, &name, start_app))
+            tokio.block_on(pipe::forward(input, output, &name, start_app, std::env::var("FRIGO_TOKEN").ok()))
         });
     // Not by returning: reading the input can't be interrupted.
     std::process::exit(i32::from(passed.is_err()));

@@ -58,6 +58,17 @@ pub trait Desk: Send + Sync {
     async fn confirm(&self, ask: Draft, within: Duration) -> Result<Option<bool>>;
 }
 
+/// Who is using the tools on a connection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Caller {
+    /// An assistant the user runs on this PC.
+    Pc,
+    /// The to-do check FrigoChat started, with the token it was given.
+    Check,
+    /// Somebody with a token that isn't valid: nothing is allowed.
+    Nobody,
+}
+
 pub struct Agent {
     runtime: Arc<Runtime>,
     desk: Arc<dyn Desk>,
@@ -70,6 +81,8 @@ pub struct Agent {
     most_bytes: u64,
     /// The batch the check was shown last, and the place in the own chat it ends at.
     pending: std::sync::Mutex<Option<(u64, (i64, i64))>>,
+    /// The token of the check that is running.
+    check_token: std::sync::Mutex<Option<String>>,
 }
 
 impl Agent {
@@ -82,6 +95,36 @@ impl Agent {
             last_send: tokio::sync::Mutex::default(),
             most_bytes: 100_000_000,
             pending: std::sync::Mutex::default(),
+            check_token: std::sync::Mutex::default(),
         })
+    }
+
+    /// A new token for a check, valid until [`Self::end_check`].
+    pub fn start_check(&self) -> String {
+        let mut bytes = [0u8; 32];
+        getrandom::getrandom(&mut bytes).expect("Windows gives random bytes");
+        let token: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+        *self.check_token.lock().unwrap_or_else(|e| e.into_inner()) = Some(token.clone());
+        token
+    }
+
+    pub fn end_check(&self) {
+        *self.check_token.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
+    /// Who a connection is, from the token it gave, if any.
+    pub fn caller(&self, token: Option<&str>) -> Caller {
+        let Some(token) = token else {
+            return Caller::Pc;
+        };
+        let current = self.check_token.lock().unwrap_or_else(|e| e.into_inner());
+        let same = current.as_deref().is_some_and(|c| {
+            c.len() == token.len()
+                && c.bytes()
+                    .zip(token.bytes())
+                    .fold(0, |all, (a, b)| all | (a ^ b))
+                    == 0
+        });
+        if same { Caller::Check } else { Caller::Nobody }
     }
 }

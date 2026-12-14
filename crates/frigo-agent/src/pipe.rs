@@ -29,8 +29,8 @@ use windows::Win32::Security::{
 use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 use windows::core::{HSTRING, PWSTR};
 
-use crate::Agent;
 use crate::mcp::{self, Request};
+use crate::{Agent, Caller};
 
 const LONGEST_LINE: u64 = 16 * 1024 * 1024;
 const APP_STARTS_WITHIN: Duration = Duration::from_secs(20);
@@ -121,6 +121,8 @@ fn user_sid() -> Result<String> {
 async fn converse(agent: Arc<Agent>, client: NamedPipeServer) {
     let (reader, writer) = split(client);
     let (mut reader, writer) = (BufReader::new(reader), Arc::new(Mutex::new(writer)));
+    // Set by the first line only: an assistant at the PC, unless it is the check's token.
+    let mut caller = None;
     loop {
         let mut line = Vec::new();
         let read = (&mut reader)
@@ -130,11 +132,28 @@ async fn converse(agent: Arc<Agent>, client: NamedPipeServer) {
         if !matches!(read, Ok(n) if n > 0) || line.last() != Some(&b'\n') {
             return;
         }
+        let line = String::from_utf8_lossy(&line).trim().to_string();
+        let caller = match caller {
+            Some(caller) => caller,
+            None => {
+                let token = Request::parse(&line)
+                    .ok()
+                    .and_then(|r| r.token().map(|t| t.map(String::from)));
+                let first = match &token {
+                    Some(token) => agent.caller(Some(token.as_deref().unwrap_or_default())),
+                    None => Caller::Pc,
+                };
+                caller = Some(first);
+                if token.is_some() {
+                    continue;
+                }
+                first
+            }
+        };
         let (agent, writer) = (agent.clone(), writer.clone());
         // Not part of this conversation: what has begun must end, even if the assistant goes away.
         tokio::spawn(async move {
-            let line = String::from_utf8_lossy(&line);
-            if let Some(answer) = agent.answer(line.trim()).await {
+            if let Some(answer) = agent.answer_as(&line, caller).await {
                 // Fails when nobody listens any more.
                 let _ = write_line(&mut *writer.lock().await, &answer).await;
             }
@@ -148,18 +167,20 @@ async fn write_line(writer: &mut (impl AsyncWrite + Unpin), line: &str) -> std::
 }
 
 /// What `frigochat.exe mcp` does: passes the use of tools on to the app, starting it if needed, and answers the rest
-/// itself, so that opening an assistant alone doesn't start the app.
+/// itself, so that opening an assistant alone doesn't start the app. With the check's token, offers only its tools.
 pub async fn forward<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
     input: R,
     output: W,
     name: &str,
     start_app: impl Fn() -> Result<()>,
+    token: Option<String>,
 ) -> Result<()> {
     let mut input = BufReader::new(input).lines();
     let mut forwarder = Forwarder {
         output,
         name,
         start_app,
+        token,
         app: None,
         waiting: HashMap::new(),
     };
@@ -196,6 +217,7 @@ struct Forwarder<'a, W, S> {
     output: W,
     name: &'a str,
     start_app: S,
+    token: Option<String>,
     app: Option<App>,
     /// Requests without an answer yet, by id.
     waiting: HashMap<String, Waiting>,
@@ -218,7 +240,7 @@ impl<W: AsyncWrite + Unpin, S: Fn() -> Result<()>> Forwarder<'_, W, S> {
             Err(refusal) => return Ok(write_line(&mut self.output, &refusal).await?),
         };
         if !request.is_for_app() {
-            if let Some(answer) = request.answer_without_app() {
+            if let Some(answer) = request.answer_without_app(self.token.is_some()) {
                 write_line(&mut self.output, &answer).await?;
             }
             return Ok(());
@@ -230,7 +252,20 @@ impl<W: AsyncWrite + Unpin, S: Fn() -> Result<()>> Forwarder<'_, W, S> {
 
     async fn ask(&mut self, request: Waiting) -> Result<()> {
         if self.app.is_none() {
-            match connect(self.name, &self.start_app).await {
+            let connected = match connect(self.name, &self.start_app).await {
+                Ok(mut app) => match &self.token {
+                    Some(token) => {
+                        let line = serde_json::json!({ "jsonrpc": "2.0", "method": mcp::CALLER, "params": { "token": token } });
+                        write_line(&mut app.1, &line.to_string())
+                            .await
+                            .map(|()| app)
+                            .map_err(anyhow::Error::from)
+                    }
+                    None => Ok(app),
+                },
+                Err(e) => Err(e),
+            };
+            match connected {
                 Ok(app) => self.app = Some(app),
                 Err(_) => {
                     let why = "FrigoChat is not running and could not be started.";
