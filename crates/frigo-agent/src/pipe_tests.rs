@@ -243,3 +243,19 @@ async fn the_token_reaches_the_app() {
     assert_eq!(refused["result"]["isError"], true);
     server.abort();
 }
+
+#[tokio::test]
+async fn an_ended_check_loses_its_open_connection() {
+    let (app, name) = (app(), new_name());
+    let server = start(&app, &name);
+    let token = app.agent.start_check();
+    let mut check = Claude::with_token(&name, || panic!("the app is running"), Some(token));
+    assert_eq!(
+        said(&check.call(1, "inbox", json!({})).await),
+        "nothing new"
+    );
+    app.agent.end_check();
+    let refused = check.call(2, "inbox", json!({})).await;
+    assert_eq!(refused["result"]["isError"], true);
+    server.abort();
+}

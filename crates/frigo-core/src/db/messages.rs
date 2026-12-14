@@ -233,7 +233,8 @@ pub fn after(conn: &Connection, chat: &Jid, after_ts: i64, limit: u32) -> Result
     .collect()
 }
 
-/// The messages after a place `(ts, rowid)`, with their row number; oldest first.
+/// The messages stored after a row, written after a time `place = (time, row)`, with their row number; in the order
+/// they were stored.
 pub fn after_place(
     conn: &Connection,
     chat: &Jid,
@@ -241,10 +242,12 @@ pub fn after_place(
     limit: u32,
 ) -> Result<Vec<(i64, Message)>> {
     conn.prepare_cached(&format!(
-        "SELECT rowid, {COLUMNS} FROM messages WHERE chat = ?1 AND (ts > ?2 OR (ts = ?2 AND rowid > ?3))
-         ORDER BY ts, rowid LIMIT ?4"
+        "SELECT rowid, {COLUMNS} FROM messages WHERE chat = ?1 AND ts > ?2 AND rowid > ?3
+         ORDER BY rowid LIMIT ?4"
     ))?
-    .query_map((&chat.0, place.0, place.1, limit), |r| Ok((r.get::<_, i64>(0)?, read(r))))?
+    .query_map((&chat.0, place.0, place.1, limit), |r| {
+        Ok((r.get::<_, i64>(0)?, read(r)))
+    })?
     .map(|row| {
         let (number, msg) = row?;
         Ok((number, with_reactions(conn, msg?)?))

@@ -109,7 +109,27 @@ pub fn command(claude: &Path, folder: &Path) -> tokio::process::Command {
     command
 }
 
+/// A running check. Ending it, even by a panic or by dropping the future, ends the check's token and lets the next
+/// one start.
+pub struct Running<'a>(&'a Agent);
+
+impl Drop for Running<'_> {
+    fn drop(&mut self) {
+        self.0.end_check();
+        self.0.checking.store(false, Ordering::SeqCst);
+    }
+}
+
 impl Agent {
+    /// Starts a check and its token, unless one is running.
+    pub fn begin_check(&self) -> Option<(Running<'_>, String)> {
+        if self.checking.swap(true, Ordering::SeqCst) {
+            return None;
+        }
+        let running = Running(self);
+        Some((running, self.start_check()))
+    }
+
     /// Whether a check is running.
     pub fn checking(&self) -> bool {
         self.checking.load(Ordering::SeqCst)
@@ -129,14 +149,13 @@ impl Agent {
         if !self.has_new()? {
             return Ok(NOTHING_NEW.into());
         }
-        if self.checking.swap(true, Ordering::SeqCst) {
-            bail!("a check is running already");
-        }
         let before = self.applied_batch().unwrap_or(0);
-        let token = self.start_check();
+        let Some((running, token)) = self.begin_check() else {
+            bail!("a check is running already");
+        };
         let config = folder.join("mcp.json");
         let ran = self.run_claude(claude, mcp, folder, &config, &token).await;
-        self.end_check();
+        drop(running);
         let _ = std::fs::remove_file(&config);
         let saved = self.applied_batch().unwrap_or(0) > before;
         let (result, answer) = outcome(ran, saved);
@@ -147,7 +166,6 @@ impl Agent {
             tracing::warn!("could not note the time of the check: {e:#}");
         }
         self.log_as("check", "check", None, String::new(), &result);
-        self.checking.store(false, Ordering::SeqCst);
         answer
     }
 

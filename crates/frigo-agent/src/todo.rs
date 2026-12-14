@@ -18,6 +18,8 @@ const MOST_MESSAGES: usize = 50;
 const MOST_CHARS: usize = 500;
 /// With no cursor yet, the first check looks this far back.
 const FIRST_LOOK_SECS: i64 = 24 * 3600;
+/// Older messages that arrive later, from the phone's history, are not new.
+const LATE_SECS: i64 = 3 * 24 * 3600;
 pub const CATEGORIES: [&str; 3] = ["everyday", "ESN", "reminder"];
 pub(crate) const NOTHING_NEW: &str = "nothing new";
 
@@ -192,9 +194,13 @@ impl Agent {
             let stored = kv::get(conn, CURSOR)?.and_then(|v| String::from_utf8(v).ok());
             let parsed = stored.as_deref().and_then(|s| {
                 let (ts, row) = s.split_once(':')?;
-                Some((ts.parse().ok()?, row.parse().ok()?))
+                Some((ts.parse::<i64>().ok()?, row.parse::<i64>().ok()?))
             });
-            Ok(parsed.unwrap_or((unix_now() - FIRST_LOOK_SECS, 0)))
+            // By arrival: a message written on the phone while it was offline arrives late, with an older time.
+            Ok(match parsed {
+                Some((_, row)) => (unix_now() - LATE_SECS, row),
+                None => (unix_now() - FIRST_LOOK_SECS, 0),
+            })
         })
     }
 

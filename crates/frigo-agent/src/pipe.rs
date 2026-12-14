@@ -121,8 +121,8 @@ fn user_sid() -> Result<String> {
 async fn converse(agent: Arc<Agent>, client: NamedPipeServer) {
     let (reader, writer) = split(client);
     let (mut reader, writer) = (BufReader::new(reader), Arc::new(Mutex::new(writer)));
-    // Set by the first line only: an assistant at the PC, unless it is the check's token.
-    let mut caller = None;
+    // Set by the first line only: an assistant at the PC (`None`), or the check with its token.
+    let mut token: Option<Option<String>> = None;
     loop {
         let mut line = Vec::new();
         let read = (&mut reader)
@@ -133,22 +133,20 @@ async fn converse(agent: Arc<Agent>, client: NamedPipeServer) {
             return;
         }
         let line = String::from_utf8_lossy(&line).trim().to_string();
-        let caller = match caller {
-            Some(caller) => caller,
-            None => {
-                let token = Request::parse(&line)
-                    .ok()
-                    .and_then(|r| r.token().map(|t| t.map(String::from)));
-                let first = match &token {
-                    Some(token) => agent.caller(Some(token.as_deref().unwrap_or_default())),
-                    None => Caller::Pc,
-                };
-                caller = Some(first);
-                if token.is_some() {
-                    continue;
-                }
-                first
+        if token.is_none() {
+            let given = Request::parse(&line)
+                .ok()
+                .and_then(|r| r.token().map(|t| t.unwrap_or_default().to_string()));
+            let first = given.is_some();
+            token = Some(given);
+            if first {
+                continue;
             }
+        }
+        // Asked again for every line: a check that has ended loses what it was allowed.
+        let caller = match token.as_ref().and_then(Option::as_deref) {
+            Some(token) => agent.caller(Some(token)),
+            None => Caller::Pc,
         };
         let (agent, writer) = (agent.clone(), writer.clone());
         // Not part of this conversation: what has begun must end, even if the assistant goes away.

@@ -369,3 +369,28 @@ async fn a_check_that_cannot_start_ends_its_token() {
         "the messages wait for the next check"
     );
 }
+
+#[test]
+fn a_message_stored_late_is_still_offered() {
+    let app = TestApp::new(vec![mine("1", "written later, stored first", 60)]);
+    on(&app);
+    let inbox = app.agent.inbox().unwrap();
+    app.agent
+        .apply(&format!(r#"{{"batch":{}}}"#, batch(&inbox)))
+        .unwrap();
+    // Written on the phone while it was offline: older than the one handled, stored after it.
+    store(&app, mine("2", "comprare latte", 600));
+    let inbox = app.agent.inbox().unwrap();
+    assert!(inbox.contains("comprare latte"), "{inbox}");
+}
+
+#[test]
+fn a_check_ends_even_when_it_is_dropped() {
+    let app = TestApp::new(vec![]);
+    let (guard, token) = app.agent.begin_check().unwrap();
+    assert!(app.agent.checking());
+    assert!(app.agent.begin_check().is_none(), "never two at once");
+    drop(guard);
+    assert!(!app.agent.checking());
+    assert_eq!(app.agent.caller(Some(&token)), crate::Caller::Nobody);
+}
