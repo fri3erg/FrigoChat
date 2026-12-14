@@ -34,6 +34,7 @@ export type MessageKind =
   | { type: 'voice_note'; secs: number }
   | { type: 'call'; video: boolean; missed: boolean }
   | { type: 'unsupported'; type_name: string }
+  | { type: 'poll'; question: string; options: string[]; multiple: boolean }
 
 export interface Media {
   mime: string
@@ -65,6 +66,8 @@ export interface MessageView extends Message {
   /** The text to show: body, caption or placeholder. */
   display: string
   quoted: { from_me: boolean; sender_name: string; display: string } | null
+  /** The votes, for a poll: each option with the names of those who chose it. */
+  poll: { options: [string, string[]][]; mine: string[] } | null
 }
 
 export type UiEvent =
@@ -191,6 +194,11 @@ export const forward = (chat: Jid, id: string, to: Jid[]) => invoke<MessageView[
 export const pinMessage = (chat: Jid, id: string, secs: number | null) => invoke<void>('pin_message', { chat, id, secs })
 /** The message pinned at the top of a chat, while it is. */
 export const getPinnedMessage = (chat: Jid) => invoke<MessageView | null>('get_pinned_message', { chat })
+/** Sends a poll: a question with 2 to 12 different options. */
+export const createPoll = (chat: Jid, question: string, options: string[], multiple: boolean) =>
+  invoke<MessageView>('create_poll', { chat, question, options, multiple })
+/** No options takes the vote back. */
+export const vote = (chat: Jid, poll: string, options: string[]) => invoke<void>('vote', { chat, poll, options })
 /** Takes back one of the user's own messages, for everybody. */
 export const deleteForEveryone = (chat: Jid, id: string) => invoke<void>('delete_for_everyone', { chat, id })
 /** An empty emoji takes the reaction back. */

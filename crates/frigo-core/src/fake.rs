@@ -142,6 +142,22 @@ impl WaClient for FakeWaClient {
         self.record(chat, format!("pinned {id} {secs:?}")).await
     }
 
+    async fn create_poll(
+        &self,
+        chat: &Jid,
+        question: &str,
+        _options: &[String],
+        _multiple: bool,
+    ) -> Result<String> {
+        self.record(chat, format!("poll {question}")).await?;
+        Ok(format!("poll-{}", self.ids.fetch_add(1, Ordering::SeqCst)))
+    }
+
+    async fn vote(&self, chat: &Jid, poll_id: &str, options: &[String]) -> Result<()> {
+        self.record(chat, format!("vote {poll_id} {options:?}"))
+            .await
+    }
+
     async fn delete_for_everyone(&self, chat: &Jid, id: &str) -> Result<()> {
         self.record(chat, format!("deleted {id}")).await
     }

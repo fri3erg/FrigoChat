@@ -54,6 +54,12 @@ pub enum MessageKind {
     },
     /// The sender took it back.
     Deleted,
+    Poll {
+        question: String,
+        options: Vec<String>,
+        /// Whether several options may be chosen.
+        multiple: bool,
+    },
     Unsupported {
         type_name: String,
     },

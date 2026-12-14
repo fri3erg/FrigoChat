@@ -5,6 +5,7 @@ pub mod emojis;
 pub mod kv;
 pub mod messages;
 pub mod pictures;
+pub mod polls;
 pub mod search;
 pub mod stickers;
 pub mod views;

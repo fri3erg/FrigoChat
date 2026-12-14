@@ -186,6 +186,12 @@
     if (!document.hasFocus()) await openJid(jid)
   }
 
+  /** After a send, the search that found the chat is done with. */
+  function sent() {
+    view?.toBottom()
+    filter = ''
+  }
+
   function close() {
     open = null
     picked = clicked = null
@@ -350,7 +356,7 @@
           {#if chat.left}
             <p class="gone">You are no longer in this group.</p>
           {:else}
-            <Composer bind:this={composer} chat={chat.jid} {draft} picking={!!picked} onemoji={(button, pick, onclose) => emojis?.show(button, pick, { onclose })} onsent={() => view?.toBottom()} />
+            <Composer bind:this={composer} chat={chat.jid} {draft} picking={!!picked} onemoji={(button, pick, onclose) => emojis?.show(button, pick, { onclose })} onsent={sent} />
           {/if}
         {/key}
         {#if gallery}

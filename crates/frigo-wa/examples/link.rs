@@ -82,6 +82,7 @@ async fn main() -> Result<()> {
             WaEvent::Deleted { .. } => "Deleted".into(),
             WaEvent::MessagePinned { .. } => "MessagePinned".into(),
             WaEvent::MessageUnpinned { .. } => "MessageUnpinned".into(),
+            WaEvent::Voted { .. } => "Voted".into(),
             WaEvent::Checkpoint(checkpoint) => {
                 checkpoint.reached();
                 "Checkpoint".into()

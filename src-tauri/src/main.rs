@@ -79,6 +79,8 @@ fn main() {
             commands::delete_for_everyone,
             commands::forward,
             commands::pin_message,
+            commands::create_poll,
+            commands::vote,
             commands::get_pinned_message,
             commands::get_picture,
             commands::set_pinned,

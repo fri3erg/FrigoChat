@@ -2,6 +2,7 @@
 
 pub mod convert;
 pub mod map;
+pub mod polls;
 mod sources;
 pub mod store;
 
@@ -34,11 +35,11 @@ use whatsapp_rust::types::events::{DecryptFailMode, InboundMessage};
 use whatsapp_rust::wacore::proto_helpers::build_quote_context_with_info;
 use whatsapp_rust::wacore::stanza::groups::GroupNotificationAction;
 use whatsapp_rust::wacore::store::DevicePropsOverride;
-use whatsapp_rust::waproto::{protobuf::MessageField, whatsapp as proto};
+use whatsapp_rust::waproto::{protobuf::Message as _, protobuf::MessageField, whatsapp as proto};
 use whatsapp_rust::{
-    AppStateResyncMode, HookResult, InboundDurabilityHook, PinDuration, ProfilePictureLookup,
-    ProfilePictureRequest, ProfilePictureTarget, ProfilePictureType, SendOptions, SendRequest,
-    WAPatchName, message_range,
+    AppStateResyncMode, HookResult, InboundDurabilityHook, MessageSecret, PinDuration, PollRef,
+    ProfilePictureLookup, ProfilePictureRequest, ProfilePictureTarget, ProfilePictureType,
+    SendOptions, SendRequest, WAPatchName, message_range,
 };
 
 use crate::convert::{Converted, Converter, Source};
@@ -454,6 +455,58 @@ impl WaClient for WhatsAppRust {
         Ok(())
     }
 
+    async fn create_poll(
+        &self,
+        chat: &Jid,
+        question: &str,
+        options: &[String],
+        multiple: bool,
+    ) -> Result<String> {
+        let client = self.client()?;
+        let to: whatsapp_rust::Jid = chat.0.parse().context("not a WhatsApp address")?;
+        let count = if multiple { 0 } else { 1 };
+        let created = client.polls().create(to, question, options, count).await?;
+        let (sent, creator, secret) = created.into_parts();
+        // Kept with its secret, or the votes couldn't be read.
+        let mut kept = (*sent.message).clone();
+        kept.message_context_info
+            .get_or_insert_default()
+            .message_secret = Some(secret.into_bytes().to_vec().into());
+        let id = sent.message_id.to_string();
+        let source = Source {
+            chat: chat.clone(),
+            id: id.clone(),
+            raw_chat: sent.to.to_string(),
+            raw_sender: creator.to_non_ad().to_string(),
+            from_me: true,
+            payload: Some(kept.encode_to_vec()),
+        };
+        self.with_db(|db| sources::put_all(db, &[source]))?;
+        Ok(id)
+    }
+
+    async fn vote(&self, chat: &Jid, poll_id: &str, options: &[String]) -> Result<()> {
+        let source = self.source(chat, poll_id)?;
+        let message = whatsapp_rust::waproto::codec::message_decode(
+            source
+                .payload
+                .as_deref()
+                .context("only the phone can vote in this poll")?,
+        )?;
+        let secret = polls::secret(&message).context("only the phone can vote in this poll")?;
+        let secret = MessageSecret::try_from(secret.as_slice())?;
+        let (raw_chat, creator) = (source.raw_chat.parse()?, source.raw_sender.parse()?);
+        let target = MessageRef::new(
+            &raw_chat,
+            MessageId::new(poll_id)?,
+            Some(&creator),
+            source.from_me,
+        )?;
+        let poll = PollRef::new(target, &creator, &secret)?;
+        self.client()?.polls().vote(&poll, options).await?;
+        Ok(())
+    }
+
     async fn delete_for_everyone(&self, chat: &Jid, id: &str) -> Result<()> {
         let source = self.source(chat, id)?;
         let (raw_chat, raw_sender) = (source.raw_chat.parse()?, source.raw_sender.parse()?);
@@ -749,6 +802,7 @@ impl Link {
                     if !self.stored.remove(&key(item)) {
                         let converted = self.converter.message(&item.message, &item.info);
                         self.publish(converted).await;
+                        self.read_vote(item).await;
                     }
                 }
             }
@@ -882,6 +936,64 @@ impl Link {
         });
     }
 
+    /// A vote in a poll is encrypted with the poll's secret, kept when the poll arrived.
+    async fn read_vote(&mut self, item: &InboundMessage) {
+        let Some(vote) = polls::vote(&item.message) else {
+            return;
+        };
+        let source = &item.info.source;
+        let chat = self.converter.chat_of(source);
+        let poll = match self.with_db(|db| sources::get(db, &chat, &vote.poll_id)) {
+            Ok(Some(poll)) => poll,
+            // A poll from before this version, or from history: only the phone can show its votes.
+            _ => return,
+        };
+        let Some(payload) = poll.payload else { return };
+        let Ok(message) = whatsapp_rust::waproto::codec::message_decode(&payload) else {
+            return;
+        };
+        let Some(MessageKind::Poll { options, .. }) = polls::poll(&message) else {
+            return;
+        };
+        let Ok(creator) = poll.raw_sender.parse::<whatsapp_rust::Jid>() else {
+            return;
+        };
+        let voter = source.sender.to_non_ad();
+        let (creator_text, voter_text) = (creator.to_non_ad().to_string(), voter.to_string());
+        let (other_creator, other_voter) = (
+            self.converter.other_address(&creator),
+            self.converter.other_address(&voter),
+        );
+        let who = polls::Addresses {
+            creator: &creator_text,
+            voter: &voter_text,
+            other_creator: other_creator.as_deref(),
+            other_voter: other_voter.as_deref(),
+        };
+        match polls::read_vote(&vote, &message, &options, &who) {
+            Some(chosen) => {
+                let event = WaEvent::Voted {
+                    chat,
+                    poll_id: vote.poll_id,
+                    voter: self.converter.jid(&voter),
+                    from_me: source.is_from_me,
+                    options: chosen,
+                    ts: item.info.timestamp.as_secs(),
+                };
+                self.emit(event).await;
+            }
+            None => tracing::warn!("a vote in a poll could not be read"),
+        }
+    }
+
+    fn with_db<T>(&self, f: impl FnOnce(&mut Connection) -> Result<T>) -> Result<T> {
+        let mut db = lock(&self.shared.db);
+        if db.is_none() {
+            *db = Some(db::open(&self.db_path)?);
+        }
+        f(db.as_mut().expect("opened above"))
+    }
+
     async fn deliver(&mut self, delivery: Delivery) {
         if self.stored.len() > 10_000 {
             // Left over from connections that ended in between. A repeated message changes nothing.
@@ -890,6 +1002,7 @@ impl Link {
         for item in &delivery.messages {
             let converted = self.converter.message(&item.message, &item.info);
             self.publish(converted).await;
+            self.read_vote(item).await;
             self.stored.insert(key(item));
         }
         let (checkpoint, reached) = Checkpoint::new();

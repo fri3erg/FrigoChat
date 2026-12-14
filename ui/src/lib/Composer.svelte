@@ -24,6 +24,7 @@
   import { pasteImage, sendFile, sendSticker, sendText } from './api'
   import { attempt, type ShowEmojis } from './session.svelte'
   import StickerTray from './StickerTray.svelte'
+  import NewPoll from './NewPoll.svelte'
 
   interface Props {
     chat: Jid
@@ -37,6 +38,7 @@
 
   let field: HTMLTextAreaElement
   let tray = $state<StickerTray>()
+  let newPoll = $state<NewPoll>()
   let sending = $state(false)
   const ready = $derived(!sending && (!!draft.text.trim() || draft.files.length > 0))
 
@@ -180,6 +182,11 @@
         <path d="M20 13V7.5A3.5 3.5 0 0 0 16.5 4h-9A3.5 3.5 0 0 0 4 7.5v9A3.5 3.5 0 0 0 7.5 20H13zM20 13h-3.5a3.5 3.5 0 0 0-3.5 3.5V20" />
       </svg>
     </button>
+    <button type="button" class="icon" title="Poll" aria-label="New poll" onclick={() => newPoll?.show(chat)}>
+      <svg viewBox="0 0 24 24" width="21" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round">
+        <path d="M6 20V11M12 20V5M18 20v-6" />
+      </svg>
+    </button>
     <textarea
       bind:this={field}
       bind:value={draft.text}
@@ -196,6 +203,7 @@
 </form>
 
 <StickerTray bind:this={tray} onpick={stick} />
+<NewPoll bind:this={newPoll} {onsent} />
 
 <style>
   form {

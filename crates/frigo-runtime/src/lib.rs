@@ -693,6 +693,76 @@ impl Runtime {
         }
     }
 
+    /// Sends a poll: a question with 2 to 12 different options.
+    pub async fn create_poll(
+        &self,
+        chat: &Jid,
+        question: &str,
+        options: &[String],
+        multiple: bool,
+    ) -> Result<MessageView> {
+        let question = question.trim();
+        ensure!(!question.is_empty(), "the poll has no question");
+        let options: Vec<String> = options.iter().map(|o| o.trim().to_string()).collect();
+        ensure!(
+            (2..=12).contains(&options.len()),
+            "a poll has 2 to 12 options"
+        );
+        let mut different = options.clone();
+        different.sort();
+        different.dedup();
+        ensure!(
+            different.len() == options.len() && !options.iter().any(String::is_empty),
+            "every option must be different and not empty"
+        );
+        let id = self
+            .client
+            .create_poll(chat, question, &options, multiple)
+            .await?;
+        let mut poll = self.draft(
+            chat,
+            MessageKind::Poll {
+                question: question.into(),
+                options,
+                multiple,
+            },
+        )?;
+        (poll.id, poll.status) = (id.clone(), Ack::Sent);
+        self.apply(WaEvent::Message(poll))?;
+        self.message(chat, &id)?.context("the poll was not stored")
+    }
+
+    /// Votes in a poll; no options takes the vote back.
+    pub async fn vote(&self, chat: &Jid, poll_id: &str, options: &[String]) -> Result<()> {
+        let poll = messages::get(&lock(&self.reader), chat, poll_id)?.context("no such poll")?;
+        let MessageKind::Poll {
+            options: offered,
+            multiple,
+            ..
+        } = poll.kind
+        else {
+            bail!("this is not a poll");
+        };
+        ensure!(
+            options.iter().all(|o| offered.contains(o)),
+            "the poll has no such option"
+        );
+        ensure!(
+            multiple || options.len() <= 1,
+            "only one option may be chosen"
+        );
+        self.client.vote(chat, poll_id, options).await?;
+        let voter = self.client.me().context("not linked to WhatsApp yet")?;
+        self.apply(WaEvent::Voted {
+            chat: chat.clone(),
+            poll_id: poll_id.into(),
+            voter,
+            from_me: true,
+            options: options.to_vec(),
+            ts: unix_now(),
+        })
+    }
+
     /// Takes back one of the user's own messages, for everybody, while WhatsApp still allows it.
     pub async fn delete_for_everyone(&self, chat: &Jid, id: &str) -> Result<()> {
         let message = messages::get(&lock(&self.reader), chat, id)?.context("no such message")?;
@@ -1666,5 +1736,67 @@ mod tests {
         assert!(app.runtime.pinned_message(&anna()).unwrap().is_none());
         let recorded = app.fake.sent.lock().unwrap().clone();
         assert_eq!(recorded.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_poll_can_be_sent_and_voted_in() {
+        let app = App::new(incoming(vec![msg("1")]));
+        app.runtime.session().await;
+        let options = ["Pizza".to_string(), "Sushi".into()];
+        for (question, options) in [("", &options[..]), ("Dinner?", &options[..1])] {
+            assert!(
+                app.runtime
+                    .create_poll(&anna(), question, options, false)
+                    .await
+                    .is_err()
+            );
+        }
+        let twice = ["A".to_string(), "A".into()];
+        assert!(
+            app.runtime
+                .create_poll(&anna(), "Q", &twice, false)
+                .await
+                .is_err()
+        );
+
+        let poll = app
+            .runtime
+            .create_poll(&anna(), "Dinner?", &options, false)
+            .await
+            .unwrap();
+        let id = poll.message.id.clone();
+        assert!(
+            app.runtime.vote(&anna(), &id, &options).await.is_err(),
+            "only one may be chosen"
+        );
+        assert!(
+            app.runtime
+                .vote(&anna(), &id, &["Tacos".into()])
+                .await
+                .is_err()
+        );
+        app.runtime.vote(&anna(), &id, &options[1..]).await.unwrap();
+        let shown = app.runtime.message(&anna(), &id).unwrap().unwrap();
+        let tally = shown.poll.unwrap();
+        assert_eq!(tally.mine, ["Sushi"]);
+        assert_eq!(tally.options[1].1, ["You"]);
+        let recorded = app.fake.sent.lock().unwrap().clone();
+        assert_eq!(recorded[0].1, "poll Dinner?");
+    }
+
+    #[tokio::test]
+    async fn a_poll_without_its_key_still_shows() {
+        let mut poll = msg("p");
+        poll.kind = MessageKind::Poll {
+            question: "Old?".into(),
+            options: vec!["Yes".into(), "No".into()],
+            multiple: false,
+        };
+        poll.text = None;
+        let app = App::new(incoming(vec![poll]));
+        app.runtime.session().await;
+        let shown = app.runtime.message(&anna(), "p").unwrap().unwrap();
+        assert_eq!(shown.display, "📊 Old?");
+        assert_eq!(shown.poll.unwrap().options.len(), 2);
     }
 }

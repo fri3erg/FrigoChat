@@ -5,7 +5,7 @@ use rusqlite::Connection;
 use serde::Serialize;
 
 use crate::db::messages::{self, Stored};
-use crate::db::{chats, contacts, pictures};
+use crate::db::{chats, contacts, pictures, polls};
 use crate::model::{Jid, Message};
 use crate::wa::WaEvent;
 use crate::{placeholder, unix_now};
@@ -154,6 +154,17 @@ fn store(
         WaEvent::MessageUnpinned { chat, id } => {
             chats::unpin_message(conn, &chat, &id)?;
             chat_changed(true, chat)
+        }
+        WaEvent::Voted {
+            chat,
+            poll_id,
+            voter,
+            from_me,
+            options,
+            ts,
+        } => {
+            let changed = polls::vote(conn, &chat, &poll_id, &voter, from_me, &options, ts)?;
+            message_updated(changed, chat, poll_id)
         }
         WaEvent::Checkpoint(_) => vec![],
         WaEvent::Ack { chat, id, status } => {

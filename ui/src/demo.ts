@@ -33,6 +33,7 @@ function message(chat: string, sender: string, name: string, ago: number, more: 
     reactions: [],
     edited: false,
     forwarded: false,
+    poll: null,
     ...more,
   }
 }
@@ -150,6 +151,16 @@ mockIPC(
       case 'forward': {
         const original = store[args.chat].find((m) => m.id === args.id)!
         return args.to.map((to: string) => sent(to, { kind: original.kind, text: original.text, display: original.display, media: original.media, forwarded: true }))
+      }
+      case 'create_poll': return sent(args.chat, { kind: { type: 'poll', question: args.question, options: args.options, multiple: args.multiple }, display: `📊 ${args.question}`, poll: { options: args.options.map((o: string) => [o, []]), mine: [] } })
+      case 'vote': {
+        const all = store[args.chat]
+        const i = all.findIndex((m) => m.id === args.poll)
+        const old = all[i].poll!
+        const options = old.options.map(([o, names]) => [o, [...names.filter((n) => n !== 'You'), ...(args.options.includes(o) ? ['You'] : [])]] as [string, string[]])
+        all[i] = { ...all[i], poll: { options, mine: args.options } }
+        say({ type: 'message_updated', data: { chat: args.chat, id: args.poll } })
+        return
       }
       case 'pin_message': pinned[args.chat] = args.secs ? args.id : null; say({ type: 'chats_changed', data: [args.chat] }); return
       case 'get_pinned_message': return store[args.chat]?.find((m) => m.id === pinned[args.chat]) ?? null

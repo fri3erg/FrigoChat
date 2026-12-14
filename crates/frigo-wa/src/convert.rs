@@ -101,8 +101,23 @@ impl Converter {
         })
     }
 
+    /// The other kind of address of the same person, if known.
+    pub fn other_address(&self, raw: &LibJid) -> Option<String> {
+        let user = raw.to_user_jid();
+        if user.is_lid() {
+            let phone = self.phone_of_lid.get(user.user.as_str())?;
+            return Some(LibJid::new(phone.as_str(), Server::Pn).to_string());
+        }
+        let lid = self
+            .phone_of_lid
+            .iter()
+            .find(|(_, p)| **p == user.user.as_str())?
+            .0;
+        Some(LibJid::new(lid.as_str(), Server::Lid).to_string())
+    }
+
     /// The chat a message belongs to. One sent to a broadcast list is an ordinary message for those who get it.
-    fn chat_of(&self, source: &MessageSource) -> Jid {
+    pub fn chat_of(&self, source: &MessageSource) -> Jid {
         match &source.broadcast_list_owner {
             Some(_) if !source.is_from_me => self.jid(&source.sender),
             _ => self.jid(&source.chat),
@@ -653,6 +668,10 @@ fn mute_end(raw: i64) -> i64 {
 }
 
 pub fn payload(msg: &wa::Message) -> Option<Vec<u8>> {
+    // With its secret, which the votes need.
+    if crate::polls::poll(msg).is_some() {
+        return Some(crate::polls::kept(msg).encode_to_vec());
+    }
     map::media(msg).map(|_| msg.get_base_message().encode_to_vec())
 }
 

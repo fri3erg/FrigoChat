@@ -17,6 +17,9 @@ pub fn to_kind(msg: &wa::Message) -> MessageKind {
             type_name: VIEW_ONCE.into(),
         };
     }
+    if let Some(poll) = crate::polls::poll(msg) {
+        return poll;
+    }
     let m = msg.get_base_message();
     if image(m).is_some() {
         return MessageKind::Image;

@@ -89,6 +89,15 @@ pub enum WaEvent {
         chat: Jid,
         id: String,
     },
+    /// A vote in a poll. No options takes it back.
+    Voted {
+        chat: Jid,
+        poll_id: String,
+        voter: Jid,
+        from_me: bool,
+        options: Vec<String>,
+        ts: i64,
+    },
     Checkpoint(Checkpoint),
     /// The chat was read on the phone.
     ReadElsewhere {
@@ -169,6 +178,16 @@ pub trait WaClient: Send + Sync {
     async fn forward(&self, chat: &Jid, id: &str, to: &Jid, new_id: &str) -> Result<()>;
     /// Pins a message at the top of a chat for everybody, for so many seconds; `None` unpins it.
     async fn pin_message(&self, chat: &Jid, id: &str, secs: Option<u32>) -> Result<()>;
+    /// Sends a poll. Returns its id.
+    async fn create_poll(
+        &self,
+        chat: &Jid,
+        question: &str,
+        options: &[String],
+        multiple: bool,
+    ) -> Result<String>;
+    /// Votes in a poll; no options takes the vote back.
+    async fn vote(&self, chat: &Jid, poll_id: &str, options: &[String]) -> Result<()>;
     /// Takes back one of the user's own messages, for everybody in the chat.
     async fn delete_for_everyone(&self, chat: &Jid, id: &str) -> Result<()>;
     /// An empty `emoji` removes the reaction.

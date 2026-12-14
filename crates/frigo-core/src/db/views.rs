@@ -4,8 +4,9 @@ use anyhow::Result;
 use rusqlite::Connection;
 use serde::Serialize;
 
+use super::polls::{self, Tally};
 use super::{contacts, messages};
-use crate::model::{Jid, Message};
+use crate::model::{Jid, Message, MessageKind};
 use crate::placeholder;
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -17,6 +18,8 @@ pub struct MessageView {
     pub display: String,
     /// Missing when the message replies to one this app doesn't have.
     pub quoted: Option<Quoted>,
+    /// The votes, for a poll.
+    pub poll: Option<Tally>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -50,6 +53,12 @@ pub fn view(conn: &Connection, message: Message) -> Result<MessageView> {
             &placeholder::display_text(&message.kind, message.text.as_deref()),
         ),
         quoted,
+        poll: match &message.kind {
+            MessageKind::Poll { options, .. } => {
+                Some(polls::tally(conn, &message.chat, &message.id, options)?)
+            }
+            _ => None,
+        },
         message,
     })
 }

@@ -8,6 +8,7 @@
   import { hue } from './Avatar.svelte'
   import type { Item } from './Menu.svelte'
   import MediaView from './MediaView.svelte'
+  import PollView from './PollView.svelte'
   import RichText from './RichText.svelte'
   import { attempt, session, type ShowEmojis } from './session.svelte'
   import { isOnlyEmoji } from './text'
@@ -30,7 +31,7 @@
 
   const kind = $derived(message.kind.type)
   const hasMedia = $derived(!!message.media && ['image', 'video', 'sticker', 'document'].includes(kind))
-  const placeholder = $derived(!hasMedia && kind !== 'text')
+  const placeholder = $derived(!hasMedia && kind !== 'text' && kind !== 'poll')
   const hasText = $derived(kind !== 'sticker' && !!message.text?.trim())
   const bare = $derived(kind === 'sticker' && hasMedia)
   const large = $derived(kind === 'text' && isOnlyEmoji(message.display))
@@ -88,7 +89,9 @@
       </div>
     {/if}
     {#if hasMedia}<MediaView {message} {onview} {onsize} />{/if}
-    {#if placeholder}
+    {#if kind === 'poll'}
+      <PollView {message} />
+    {:else if placeholder}
       <span class="text placeholder">{message.display}</span>
     {:else if hasText}
       <span class="text" class:large><RichText text={message.display} /></span>

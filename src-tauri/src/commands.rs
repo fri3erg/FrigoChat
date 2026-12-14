@@ -192,6 +192,22 @@ pub async fn get_pinned_message(app: App<'_>, chat: Jid) -> Answer<Option<Messag
 }
 
 #[tauri::command]
+pub async fn create_poll(
+    app: App<'_>,
+    chat: Jid,
+    question: String,
+    options: Vec<String>,
+    multiple: bool,
+) -> Answer<MessageView> {
+    answer(app.create_poll(&chat, &question, &options, multiple).await)
+}
+
+#[tauri::command]
+pub async fn vote(app: App<'_>, chat: Jid, poll: String, options: Vec<String>) -> Answer<()> {
+    answer(app.vote(&chat, &poll, &options).await)
+}
+
+#[tauri::command]
 pub async fn delete_for_everyone(app: App<'_>, chat: Jid, id: String) -> Answer<()> {
     answer(app.delete_for_everyone(&chat, &id).await)
 }
