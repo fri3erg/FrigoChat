@@ -260,7 +260,41 @@ impl Agent {
             .collect::<Result<Vec<_>>>()?;
         let own = self.runtime.own_address();
         let others = to.iter().filter(|c| Some(&c.jid) != own.as_ref()).count();
+        let asked = self.settings()?.ask;
+        if asked {
+            let original = self
+                .runtime
+                .message(&chat, &id)?
+                .context("this message is gone")?;
+            let names: Vec<String> = to.iter().map(|c| show::name(&c.name)).collect();
+            let ask = Draft {
+                chat: to[0].jid.clone(),
+                name: names.join(", "),
+                text: format!("Forward: {}", original.display),
+                files: Vec::new(),
+                quoted: None,
+            };
+            let answer = match self.desk.confirm(ask, ASK_WITHIN).await? {
+                Some(true) => None,
+                Some(false) => Some((REFUSED, "The user chose not to forward it.")),
+                None => Some((
+                    NOT_SENT,
+                    "The user did not answer in time, so nothing was forwarded.",
+                )),
+            };
+            if let Some((result, answer)) = answer {
+                for target in &to {
+                    self.log("forward", Some(&target.jid), "1 message".into(), result);
+                }
+                return Ok(answer.into());
+            }
+        }
         let mut last = self.last_send.lock().await;
+        if others > 0
+            && let Some(last) = *last
+        {
+            tokio::time::sleep_until(last + PAUSE).await;
+        }
         for _ in 0..others {
             self.check_limit()?;
         }
@@ -271,7 +305,12 @@ impl Agent {
             sends as usize + others <= SENDS_A_DAY as usize,
             "Limit reached: {SENDS_A_DAY} sends to other people in a day. Forward fewer, or ask the user."
         );
-        ensure!(self.settings()?.enabled, TURNED_OFF);
+        let now = self.settings()?;
+        ensure!(now.enabled, TURNED_OFF);
+        ensure!(
+            asked || !now.ask,
+            "The user now wants to be asked before each send. Try again."
+        );
         let mut numbers = Vec::new();
         for target in &to {
             numbers.push(self.note(

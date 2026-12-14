@@ -450,3 +450,23 @@ async fn the_assistant_can_forward_and_it_counts() {
         .unwrap();
     assert_eq!(counted, 1, "the own chat is free");
 }
+
+#[tokio::test]
+async fn forwarding_also_asks_first_when_the_user_wants() {
+    let app = app();
+    let ask = Settings {
+        enabled: true,
+        ask: true,
+    };
+    app.agent.set_settings(ask).unwrap();
+    app.desk.refuses.store(true, Ordering::SeqCst);
+    let photo = app.agent.refs.message(&Jid(ANNA.into()), "photo");
+    let answer = app.agent.forward(&photo, &[app.chat(ANNA)]).await.unwrap();
+    assert_eq!(answer, "The user chose not to forward it.");
+    let asked = app.desk.asked.lock().unwrap().clone();
+    assert!(
+        asked[0].name.contains("Anna") && asked[0].text.starts_with("Forward"),
+        "{asked:?}"
+    );
+    assert!(sent(&app).is_empty());
+}
