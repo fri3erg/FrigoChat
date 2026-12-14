@@ -224,7 +224,9 @@ pub async fn check(app: &AppHandle, agent: &Agent) -> Result<String> {
     let claude = connect::claude_code().unwrap_or_default();
     let local = std::env::var_os("LOCALAPPDATA").context("no folder for app data")?;
     let folder = PathBuf::from(local).join(r"FrigoChat\check");
-    let mcp = copy_for_assistants()?;
+    // This program itself, not the copy for assistants: open Claude programs can keep that copy from being updated,
+    // and an old one doesn't pass the check's token on.
+    let mcp = std::env::current_exe()?;
     let done = agent.run_check(&claude, &mcp, &folder).await;
     let _ = app.emit(TODOS_EVENT, ());
     done
