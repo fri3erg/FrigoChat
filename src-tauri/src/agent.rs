@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, ensure};
 use async_trait::async_trait;
-use frigo_agent::{Agent, Desk, Draft, Drafted, connect, pipe};
+use frigo_agent::{Agent, Desk, Draft, Drafted, check, connect, pipe};
 use frigo_runtime::Runtime;
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager};
@@ -182,12 +182,52 @@ pub fn start(app: &AppHandle, runtime: Arc<Runtime>, outside: Sender<Outside>) {
         Err(e) => tracing::warn!("no copy for assistants: {e:#}"),
     });
     app.manage(agent.clone());
+    schedule(app.clone(), agent.clone());
     tauri::async_runtime::spawn(async move {
         let served = async { pipe::serve(agent, &pipe::name()?).await };
         if let Err(e) = served.await {
             tracing::error!("assistants can't reach the app: {e:#}");
         }
     });
+}
+
+/// Told to the window when the to-dos may have changed.
+pub const TODOS_EVENT: &str = "todos_changed";
+
+/// Looks every minute whether the to-do check is due, and runs it.
+fn schedule(app: AppHandle, agent: Arc<Agent>) {
+    tauri::async_runtime::spawn(async move {
+        let mut every = tokio::time::interval(Duration::from_secs(60));
+        loop {
+            every.tick().await;
+            let Ok(settings) = agent.settings() else {
+                continue;
+            };
+            let last = agent.last_check().ok().flatten();
+            if !settings.enabled || !check::due_now(last, settings.check, agent.checking()) {
+                continue;
+            }
+            // Without anything new, Claude isn't started at all.
+            if !agent.has_new().unwrap_or(false) {
+                continue;
+            }
+            if let Err(e) = self::check(&app, &agent).await {
+                tracing::warn!("the to-do check failed: {e:#}");
+            }
+        }
+    });
+}
+
+/// Runs the to-do check now.
+pub async fn check(app: &AppHandle, agent: &Agent) -> Result<String> {
+    // A missing Claude Code is noted in the activity list by the check itself.
+    let claude = connect::claude_code().unwrap_or_default();
+    let local = std::env::var_os("LOCALAPPDATA").context("no folder for app data")?;
+    let folder = PathBuf::from(local).join(r"FrigoChat\check");
+    let mcp = copy_for_assistants()?;
+    let done = agent.run_check(&claude, &mcp, &folder).await;
+    let _ = app.emit(TODOS_EVENT, ());
+    done
 }
 
 /// Passes on what an assistant writes to this process, until it stops. Writes only answers.

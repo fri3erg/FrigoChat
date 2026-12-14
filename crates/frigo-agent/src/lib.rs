@@ -2,6 +2,7 @@
 //! assistant following its instructions.
 
 mod act;
+pub mod check;
 pub mod connect;
 mod mcp;
 pub mod pipe;
@@ -82,6 +83,8 @@ pub struct Agent {
     /// The batch the check was shown last, and the place in the own chat it ends at.
     pending: std::sync::Mutex<Option<(u64, (i64, i64))>>,
     todos_page: PathBuf,
+    /// Whether a check is running.
+    checking: std::sync::atomic::AtomicBool,
     /// The token of the check that is running.
     check_token: std::sync::Mutex<Option<String>>,
 }
@@ -104,6 +107,7 @@ impl Agent {
             most_bytes: 100_000_000,
             pending: std::sync::Mutex::default(),
             check_token: std::sync::Mutex::default(),
+            checking: std::sync::atomic::AtomicBool::new(false),
         })
     }
 

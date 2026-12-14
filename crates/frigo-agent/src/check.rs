@@ -1,0 +1,303 @@
+//! When the to-do check runs, and how Claude Code is started for it.
+
+use std::path::Path;
+use std::process::Stdio;
+use std::sync::atomic::Ordering;
+use std::time::Duration;
+
+use anyhow::{Context, Result, bail, ensure};
+use chrono::{DateTime, Local, Timelike};
+use frigo_core::db::kv;
+use frigo_core::unix_now;
+use serde::{Deserialize, Serialize};
+use tokio::io::AsyncWriteExt;
+
+use crate::Agent;
+use crate::act::TURNED_OFF;
+use crate::todo::NOTHING_NEW;
+
+const PROMPT: &str = include_str!("check_prompt.md");
+const LAST_CHECK: &str = "todo_last_check";
+const TAKES_AT_MOST: Duration = Duration::from_secs(5 * 60);
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+/// Variables that would make Claude Code use the API instead of the user's subscription.
+const NOT_PASSED_ON: [&str; 5] = [
+    "ANTHROPIC_API_KEY",
+    "ANTHROPIC_AUTH_TOKEN",
+    "ANTHROPIC_BASE_URL",
+    "CLAUDE_CODE_USE_BEDROCK",
+    "CLAUDE_CODE_USE_VERTEX",
+];
+
+/// How often the check runs, between 9 and 18.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Every {
+    #[default]
+    Hour,
+    TwoHours,
+    Never,
+}
+
+impl Every {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Every::Hour => "hour",
+            Every::TwoHours => "two_hours",
+            Every::Never => "never",
+        }
+    }
+
+    pub fn parse(s: &str) -> Every {
+        match s {
+            "two_hours" => Every::TwoHours,
+            "never" => Every::Never,
+            _ => Every::Hour,
+        }
+    }
+}
+
+/// Whether a check should start now. A little under the hour, so that a minute late doesn't skip one.
+pub fn due(now: DateTime<Local>, last: Option<i64>, every: Every, running: bool) -> bool {
+    let minutes = match every {
+        _ if running => return false,
+        Every::Never => return false,
+        Every::Hour => 55,
+        Every::TwoHours => 115,
+    };
+    (9..=18).contains(&now.hour()) && last.is_none_or(|last| now.timestamp() - last > minutes * 60)
+}
+
+/// [`due`] at this moment.
+pub fn due_now(last: Option<i64>, every: Every, running: bool) -> bool {
+    due(Local::now(), last, every, running)
+}
+
+/// Claude Code with only the check's tools, none of the user's settings, and their subscription.
+pub fn command(claude: &Path, folder: &Path) -> tokio::process::Command {
+    let mut command = tokio::process::Command::new(claude);
+    command
+        .args([
+            "-p",
+            "--model",
+            "haiku",
+            "--tools",
+            "",
+            "--strict-mcp-config",
+            "--mcp-config",
+        ])
+        .arg(folder.join("mcp.json"))
+        .args([
+            "--allowedTools",
+            "mcp__frigo__inbox",
+            "mcp__frigo__context",
+            "mcp__frigo__apply",
+        ])
+        .args([
+            "--setting-sources",
+            "",
+            "--disable-slash-commands",
+            "--no-session-persistence",
+        ])
+        .args(["--permission-mode", "dontAsk"])
+        .current_dir(folder)
+        .creation_flags(CREATE_NO_WINDOW)
+        .kill_on_drop(true);
+    for key in NOT_PASSED_ON {
+        command.env_remove(key);
+    }
+    command
+}
+
+impl Agent {
+    /// Whether a check is running.
+    pub fn checking(&self) -> bool {
+        self.checking.load(Ordering::SeqCst)
+    }
+
+    /// When the last check ran.
+    pub fn last_check(&self) -> Result<Option<i64>> {
+        self.runtime.with_writer(|conn| {
+            Ok(kv::get(conn, LAST_CHECK)?.and_then(|v| String::from_utf8(v).ok()?.parse().ok()))
+        })
+    }
+
+    /// Starts Claude Code to update the to-dos, if the own chat has something new, and waits for it. `mcp` is the
+    /// program that passes its tools on to the app; `folder` is an empty folder of the app's.
+    pub async fn run_check(&self, claude: &Path, mcp: &Path, folder: &Path) -> Result<String> {
+        ensure!(self.settings()?.enabled, TURNED_OFF);
+        if !self.has_new()? {
+            return Ok(NOTHING_NEW.into());
+        }
+        if self.checking.swap(true, Ordering::SeqCst) {
+            bail!("a check is running already");
+        }
+        let token = self.start_check();
+        let config = folder.join("mcp.json");
+        let ran = self.run_claude(claude, mcp, folder, &config, &token).await;
+        self.end_check();
+        let _ = std::fs::remove_file(&config);
+        let (result, answer) = match ran {
+            Ok(Some(answer)) => ("done".to_string(), Ok(answer)),
+            Ok(None) => (
+                "timed out".to_string(),
+                Err(anyhow::anyhow!("the check took more than 5 minutes")),
+            ),
+            Err(e) => (format!("failed: {}", short(&e)), Err(e)),
+        };
+        let stamped = self
+            .runtime
+            .with_writer(|conn| kv::put(conn, LAST_CHECK, unix_now().to_string().as_bytes()));
+        if let Err(e) = stamped {
+            tracing::warn!("could not note the time of the check: {e:#}");
+        }
+        self.log_as("check", "check", None, String::new(), &result);
+        self.checking.store(false, Ordering::SeqCst);
+        answer
+    }
+
+    /// `None` when it took too long and was stopped.
+    async fn run_claude(
+        &self,
+        claude: &Path,
+        mcp: &Path,
+        folder: &Path,
+        config: &Path,
+        token: &str,
+    ) -> Result<Option<String>> {
+        ensure!(claude.is_file(), "Claude Code not found");
+        std::fs::create_dir_all(folder)?;
+        let servers = serde_json::json!({ "mcpServers": { "frigo": {
+            "command": mcp, "args": ["mcp"], "env": { "FRIGO_TOKEN": token } } } });
+        std::fs::write(config, servers.to_string())?;
+        let mut child = command(claude, folder)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .context("Claude Code could not start")?;
+        let mut input = child.stdin.take().context("no input")?;
+        input.write_all(PROMPT.as_bytes()).await?;
+        drop(input);
+        match tokio::time::timeout(TAKES_AT_MOST, child.wait_with_output()).await {
+            Ok(output) => {
+                let output = output?;
+                ensure!(
+                    output.status.success(),
+                    "Claude Code ended with {}",
+                    output.status
+                );
+                let said = String::from_utf8_lossy(&output.stdout);
+                Ok(Some(
+                    said.trim().lines().last().unwrap_or_default().to_string(),
+                ))
+            }
+            // Dropping it ends it.
+            Err(_) => Ok(None),
+        }
+    }
+}
+
+/// The first line of an error, without anything written in a chat.
+fn short(e: &anyhow::Error) -> String {
+    e.to_string()
+        .lines()
+        .next()
+        .unwrap_or_default()
+        .chars()
+        .take(80)
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::TimeZone;
+
+    fn at(hour: u32, minute: u32) -> DateTime<Local> {
+        Local
+            .with_ymd_and_hms(2026, 12, 15, hour, minute, 0)
+            .unwrap()
+    }
+
+    fn ago(now: DateTime<Local>, minutes: i64) -> Option<i64> {
+        Some(now.timestamp() - minutes * 60)
+    }
+
+    #[test]
+    fn due_only_between_9_and_18() {
+        assert!(!due(at(8, 59), None, Every::Hour, false));
+        assert!(due(at(9, 0), None, Every::Hour, false));
+        assert!(due(at(18, 59), None, Every::Hour, false));
+        assert!(!due(at(19, 0), None, Every::Hour, false));
+    }
+
+    #[test]
+    fn due_every_hour_or_two() {
+        let now = at(12, 0);
+        assert!(!due(now, ago(now, 50), Every::Hour, false));
+        assert!(due(now, ago(now, 56), Every::Hour, false));
+        assert!(!due(now, ago(now, 100), Every::TwoHours, false));
+        assert!(due(now, ago(now, 116), Every::TwoHours, false));
+    }
+
+    #[test]
+    fn a_check_is_not_due_while_one_runs() {
+        assert!(!due(at(12, 0), None, Every::Hour, true));
+    }
+
+    #[test]
+    fn never_is_never() {
+        assert!(!due(at(12, 0), None, Every::Never, false));
+    }
+
+    #[test]
+    fn the_command_has_no_tools_settings_or_api_key() {
+        // SAFETY: no other test reads this variable.
+        unsafe { std::env::set_var("ANTHROPIC_API_KEY", "sk-test") };
+        let folder = Path::new(r"C:\check");
+        let command = command(Path::new(r"C:\claude.exe"), folder);
+        let command = command.as_std();
+        assert_eq!(command.get_program(), r"C:\claude.exe");
+        let args: Vec<String> = command
+            .get_args()
+            .map(|a| a.to_string_lossy().into())
+            .collect();
+        let expected = [
+            "-p",
+            "--model",
+            "haiku",
+            "--tools",
+            "",
+            "--strict-mcp-config",
+            "--mcp-config",
+            r"C:\check\mcp.json",
+            "--allowedTools",
+            "mcp__frigo__inbox",
+            "mcp__frigo__context",
+            "mcp__frigo__apply",
+            "--setting-sources",
+            "",
+            "--disable-slash-commands",
+            "--no-session-persistence",
+            "--permission-mode",
+            "dontAsk",
+        ];
+        assert_eq!(args, expected);
+        assert_eq!(command.get_current_dir(), Some(folder));
+        let removed: Vec<String> = command
+            .get_envs()
+            .filter(|(_, value)| value.is_none())
+            .map(|(key, _)| key.to_string_lossy().into())
+            .collect();
+        for key in [
+            "ANTHROPIC_API_KEY",
+            "ANTHROPIC_AUTH_TOKEN",
+            "ANTHROPIC_BASE_URL",
+            "CLAUDE_CODE_USE_BEDROCK",
+            "CLAUDE_CODE_USE_VERTEX",
+        ] {
+            assert!(removed.iter().any(|r| r.eq_ignore_ascii_case(key)), "{key}");
+        }
+    }
+}

@@ -22,6 +22,7 @@ fn with(fake: FakeWaClient) -> TestApp {
     let on = Settings {
         enabled: true,
         ask: false,
+        ..Default::default()
     };
     app.agent.set_settings(on).unwrap();
     app
@@ -184,6 +185,7 @@ async fn the_user_can_be_asked_first() {
     let ask = Settings {
         enabled: true,
         ask: true,
+        ..Default::default()
     };
     app.agent.set_settings(ask).unwrap();
     assert_eq!(app.agent.settings().unwrap(), ask);
@@ -373,7 +375,13 @@ async fn changed_while_waiting(enabled: bool, ask: bool, why: &str) {
     app.agent.send(&chat, Some("a"), &[], None).await.unwrap();
     let off = async {
         tokio::time::sleep(Duration::from_secs(1)).await;
-        app.agent.set_settings(Settings { enabled, ask }).unwrap();
+        app.agent
+            .set_settings(Settings {
+                enabled,
+                ask,
+                ..Default::default()
+            })
+            .unwrap();
     };
     let (answer, ()) = tokio::join!(app.agent.send(&chat, Some("b"), &[], None), off);
     let error = answer.unwrap_err().to_string();
@@ -388,6 +396,7 @@ async fn an_unanswered_question_sends_nothing_in_time() {
         .set_settings(Settings {
             enabled: true,
             ask: true,
+            ..Default::default()
         })
         .unwrap();
     app.desk.silent.store(true, Ordering::SeqCst);
@@ -457,6 +466,7 @@ async fn forwarding_also_asks_first_when_the_user_wants() {
     let ask = Settings {
         enabled: true,
         ask: true,
+        ..Default::default()
     };
     app.agent.set_settings(ask).unwrap();
     app.desk.refuses.store(true, Ordering::SeqCst);
@@ -504,6 +514,7 @@ async fn polls_also_ask_first_when_the_user_wants() {
     let ask = Settings {
         enabled: true,
         ask: true,
+        ..Default::default()
     };
     app.agent.set_settings(ask).unwrap();
     app.desk.refuses.store(true, Ordering::SeqCst);

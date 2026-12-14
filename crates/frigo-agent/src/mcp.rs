@@ -446,6 +446,7 @@ mod tests {
         let settings = Settings {
             enabled: true,
             ask: false,
+            ..Default::default()
         };
         app.agent.set_settings(settings).unwrap();
     }

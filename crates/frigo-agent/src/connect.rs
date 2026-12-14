@@ -151,7 +151,8 @@ fn home() -> Option<PathBuf> {
     std::env::var_os("USERPROFILE").map(PathBuf::from)
 }
 
-fn claude_code() -> Option<PathBuf> {
+/// Where Claude Code is installed, if it is.
+pub fn claude_code() -> Option<PathBuf> {
     let own = home()?.join(r".local\bin\claude.exe");
     if own.is_file() {
         return Some(own);

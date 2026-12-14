@@ -395,6 +395,7 @@ mod tests {
         let on = crate::Settings {
             enabled: true,
             ask: false,
+            ..Default::default()
         };
         app.agent.set_settings(on).unwrap();
         let chat = app.chat("77@g.us");

@@ -35,20 +35,26 @@ pub struct Settings {
     pub enabled: bool,
     /// Whether the user is asked before each send.
     pub ask: bool,
+    /// How often the to-do check runs.
+    #[serde(default)]
+    pub check: crate::check::Every,
 }
 
 pub(crate) const TURNED_OFF: &str =
     "The assistant is turned off. The user can turn it on in FrigoChat: ⋮ menu, Assistant.";
 const ENABLED: &str = "agent.enabled";
 const ASK: &str = "agent.ask";
+const CHECK: &str = "agent.check";
 
 impl Agent {
     pub fn settings(&self) -> Result<Settings> {
         self.runtime.with_writer(|conn| {
             let on = |key| Ok::<_, anyhow::Error>(kv::get(conn, key)?.is_some_and(|v| v == b"1"));
+            let check = kv::get(conn, CHECK)?.and_then(|v| String::from_utf8(v).ok());
             Ok(Settings {
                 enabled: on(ENABLED)?,
                 ask: on(ASK)?,
+                check: crate::check::Every::parse(check.as_deref().unwrap_or_default()),
             })
         })
     }
@@ -58,7 +64,7 @@ impl Agent {
             for (key, on) in [(ENABLED, settings.enabled), (ASK, settings.ask)] {
                 kv::put(conn, key, if on { b"1" } else { b"0" })?;
             }
-            Ok(())
+            kv::put(conn, CHECK, settings.check.as_str().as_bytes())
         })
     }
 

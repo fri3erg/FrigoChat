@@ -308,3 +308,64 @@ fn apply_writes_the_page() {
     let page = std::fs::read_to_string(app.dir.path().join("todos.html")).unwrap();
     assert!(page.contains("Buy milk"), "{page}");
 }
+
+#[tokio::test]
+async fn nothing_new_starts_nothing() {
+    let app = TestApp::new(vec![]);
+    on(&app);
+    let folder = app.dir.path().join("check");
+    let answer = app
+        .agent
+        .run_check(
+            std::path::Path::new(r"C:\no\claude.exe"),
+            std::path::Path::new("mcp.exe"),
+            &folder,
+        )
+        .await;
+    assert_eq!(answer.unwrap(), "nothing new");
+    assert_eq!(app.agent.last_check().unwrap(), None);
+}
+
+#[tokio::test]
+async fn a_check_is_refused_while_the_assistant_is_off() {
+    let app = TestApp::new(vec![mine("1", "buy milk", 60)]);
+    let folder = app.dir.path().join("check");
+    let answer = app
+        .agent
+        .run_check(
+            std::path::Path::new(r"C:\no\claude.exe"),
+            std::path::Path::new("mcp.exe"),
+            &folder,
+        )
+        .await;
+    assert!(answer.is_err());
+}
+
+#[tokio::test]
+async fn a_check_that_cannot_start_ends_its_token() {
+    let app = TestApp::new(vec![mine("1", "buy milk", 60)]);
+    on(&app);
+    let folder = app.dir.path().join("check");
+    let answer = app
+        .agent
+        .run_check(
+            std::path::Path::new(r"C:\no\claude.exe"),
+            std::path::Path::new("mcp.exe"),
+            &folder,
+        )
+        .await;
+    assert!(answer.is_err());
+    assert!(!app.agent.checking());
+    assert!(!folder.join("mcp.json").exists());
+    let log = app.agent.activity(1).unwrap();
+    assert_eq!(
+        (log[0].caller.as_str(), log[0].action.as_str()),
+        ("check", "check")
+    );
+    assert!(log[0].result.starts_with("failed"), "{}", log[0].result);
+    assert_ne!(
+        app.agent.inbox().unwrap(),
+        "nothing new",
+        "the messages wait for the next check"
+    );
+}

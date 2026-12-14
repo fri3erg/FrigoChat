@@ -309,6 +309,12 @@ pub fn desk_ready(window: State<'_, Arc<Window>>) {
     window.listening();
 }
 
+/// Runs the to-do check now, whatever the time and setting, if the own chat has something new.
+#[tauri::command]
+pub async fn check_now(app: tauri::AppHandle, agent: State<'_, Arc<Agent>>) -> Answer<String> {
+    answer(agent::check(&app, &agent).await)
+}
+
 #[tauri::command]
 pub async fn get_assistant(agent: State<'_, Arc<Agent>>) -> Answer<Settings> {
     answer(agent.settings())
@@ -336,7 +342,12 @@ pub async fn get_links() -> Answer<Links> {
 
 #[tauri::command]
 pub async fn set_assistant(agent: State<'_, Arc<Agent>>, enabled: bool, ask: bool) -> Answer<()> {
-    answer(agent.set_settings(Settings { enabled, ask }))
+    let check = answer(agent.settings())?.check;
+    answer(agent.set_settings(Settings {
+        enabled,
+        ask,
+        check,
+    }))
 }
 
 /// Tells one of the Claude programs about the tools.

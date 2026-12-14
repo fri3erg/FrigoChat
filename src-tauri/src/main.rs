@@ -59,6 +59,7 @@ fn main() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            commands::check_now,
             commands::get_status,
             commands::reconnect,
             commands::logout,
