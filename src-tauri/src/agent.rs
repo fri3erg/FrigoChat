@@ -204,7 +204,8 @@ fn schedule(app: AppHandle, agent: Arc<Agent>) {
                 continue;
             };
             let last = agent.last_check().ok().flatten();
-            if !settings.enabled || !check::due_now(last, settings.check, agent.checking()) {
+            let due = check::due_now(last, settings.check, agent.checking());
+            if !settings.enabled || !settings.here || !due {
                 continue;
             }
             // Without anything new, Claude isn't started at all.

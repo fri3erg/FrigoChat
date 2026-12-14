@@ -314,15 +314,30 @@ pub fn desk_ready(window: State<'_, Arc<Window>>) {
 /// The open and probably-done to-dos, and when the check last ran.
 #[derive(Serialize)]
 pub struct Todos {
+    /// Open and probably done, and those closed in the last week.
     todos: Vec<Todo>,
     last_check: Option<i64>,
+    /// Whether a check is running now.
+    checking: bool,
+    /// Whether checks run on this PC, and how often.
+    enabled: bool,
+    here: bool,
+    every: Every,
 }
 
 #[tauri::command]
 pub async fn list_todos(agent: State<'_, Arc<Agent>>) -> Answer<Todos> {
     let todos = answer(agent.todos())?;
     let last_check = answer(agent.last_check())?;
-    Ok(Todos { todos, last_check })
+    let settings = answer(agent.settings())?;
+    Ok(Todos {
+        todos,
+        last_check,
+        checking: agent.checking(),
+        enabled: settings.enabled,
+        here: settings.here,
+        every: settings.check,
+    })
 }
 
 /// The user ticks a to-do off, dismisses it, or opens it again.
@@ -381,11 +396,13 @@ pub async fn set_assistant(
     enabled: bool,
     ask: bool,
     check: Every,
+    here: bool,
 ) -> Answer<()> {
     answer(agent.set_settings(Settings {
         enabled,
         ask,
         check,
+        here,
     }))
 }
 

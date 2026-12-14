@@ -146,7 +146,12 @@ impl Agent {
     /// Starts Claude Code to update the to-dos, if the own chat has something new, and waits for it. `mcp` is the
     /// program that passes its tools on to the app; `folder` is an empty folder of the app's.
     pub async fn run_check(&self, claude: &Path, mcp: &Path, folder: &Path) -> Result<String> {
-        ensure!(self.settings()?.enabled, TURNED_OFF);
+        let settings = self.settings()?;
+        ensure!(settings.enabled, TURNED_OFF);
+        ensure!(
+            settings.here,
+            "This PC isn't the main device for the to-do check. Turn it on in FrigoChat: ⋮ menu, Assistant."
+        );
         if !self.has_new()? {
             return Ok(NOTHING_NEW.into());
         }

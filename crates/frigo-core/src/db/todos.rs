@@ -45,6 +45,8 @@ pub struct Todo {
     pub state: State,
     pub evidence: Option<String>,
     pub created: i64,
+    /// When it was last changed: for a closed one, when it was closed.
+    pub changed: i64,
 }
 
 pub struct NewTodo<'a> {
@@ -55,7 +57,7 @@ pub struct NewTodo<'a> {
     pub source_id: &'a str,
 }
 
-const COLUMNS: &str = "id, text, category, due, state, evidence, created";
+const COLUMNS: &str = "id, text, category, due, state, evidence, created, changed";
 
 fn todo(r: &Row) -> rusqlite::Result<Todo> {
     let state: String = r.get(4)?;
@@ -69,6 +71,7 @@ fn todo(r: &Row) -> rusqlite::Result<Todo> {
         })?,
         evidence: r.get(5)?,
         created: r.get(6)?,
+        changed: r.get(7)?,
     })
 }
 
@@ -122,6 +125,17 @@ pub fn listed(conn: &Connection) -> Result<Vec<Todo>> {
              ORDER BY due IS NULL, due, created, id"
         ))?
         .query_map([], todo)?
+        .collect::<rusqlite::Result<_>>()?)
+}
+
+/// The open and probably-done to-dos, and those closed since a time.
+pub fn shown(conn: &Connection, since: i64) -> Result<Vec<Todo>> {
+    Ok(conn
+        .prepare_cached(&format!(
+            "SELECT {COLUMNS} FROM todos WHERE state IN ('open', 'probably_done') OR changed >= ?1
+             ORDER BY due IS NULL, due, created, id"
+        ))?
+        .query_map([since], todo)?
         .collect::<rusqlite::Result<_>>()?)
 }
 
@@ -179,6 +193,23 @@ mod tests {
         set_state(&conn, b, State::Dismissed, None, 11).unwrap();
         assert!(listed(&conn).unwrap().is_empty());
         assert_eq!(get(&conn, a).unwrap().unwrap().state, State::Done);
+    }
+
+    #[test]
+    fn closed_ones_are_shown_for_a_while() {
+        let (_d, conn) = db();
+        let me = Jid("me@s.whatsapp.net".into());
+        let a = add(&conn, &new(&me, "a", None, "m1"), 10).unwrap().unwrap();
+        let b = add(&conn, &new(&me, "b", None, "m2"), 10).unwrap().unwrap();
+        add(&conn, &new(&me, "c", None, "m3"), 10).unwrap();
+        set_state(&conn, a, State::Done, None, 100).unwrap();
+        set_state(&conn, b, State::Dismissed, None, 20).unwrap();
+        let shown: Vec<_> = shown(&conn, 50)
+            .unwrap()
+            .into_iter()
+            .map(|t| (t.text, t.changed))
+            .collect();
+        assert_eq!(shown, [("a".to_string(), 100), ("c".to_string(), 10)]);
     }
 
     #[test]

@@ -38,6 +38,9 @@ pub struct Settings {
     /// How often the to-do check runs.
     #[serde(default)]
     pub check: crate::check::Every,
+    /// Whether this PC runs the to-do check: only one of the user's PCs should.
+    #[serde(default)]
+    pub here: bool,
 }
 
 pub(crate) const TURNED_OFF: &str =
@@ -45,6 +48,7 @@ pub(crate) const TURNED_OFF: &str =
 const ENABLED: &str = "agent.enabled";
 const ASK: &str = "agent.ask";
 const CHECK: &str = "agent.check";
+const HERE: &str = "agent.here";
 
 impl Agent {
     pub fn settings(&self) -> Result<Settings> {
@@ -55,13 +59,22 @@ impl Agent {
                 enabled: on(ENABLED)?,
                 ask: on(ASK)?,
                 check: crate::check::Every::parse(check.as_deref().unwrap_or_default()),
+                // A PC that has run checks before this setting existed stays the one.
+                here: match kv::get(conn, HERE)? {
+                    Some(v) => v == b"1",
+                    None => kv::get(conn, "todo_batch")?.is_some(),
+                },
             })
         })
     }
 
     pub fn set_settings(&self, settings: Settings) -> Result<()> {
         self.runtime.with_writer(|conn| {
-            for (key, on) in [(ENABLED, settings.enabled), (ASK, settings.ask)] {
+            for (key, on) in [
+                (ENABLED, settings.enabled),
+                (ASK, settings.ask),
+                (HERE, settings.here),
+            ] {
                 kv::put(conn, key, if on { b"1" } else { b"0" })?;
             }
             kv::put(conn, CHECK, settings.check.as_str().as_bytes())

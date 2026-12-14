@@ -45,6 +45,7 @@ fn on(app: &TestApp) {
     app.agent
         .set_settings(crate::Settings {
             enabled: true,
+            here: true,
             ..Default::default()
         })
         .unwrap();
@@ -466,4 +467,47 @@ fn a_question_cannot_mark_a_todo_done() {
         todos::get(&app.conn(), id).unwrap().unwrap().state,
         State::Open
     );
+}
+
+#[tokio::test]
+async fn a_new_pc_is_not_the_main_device() {
+    let app = TestApp::new(vec![mine("1", "buy milk", 60)]);
+    app.agent
+        .set_settings(crate::Settings {
+            enabled: true,
+            ..Default::default()
+        })
+        .unwrap();
+    assert!(!app.agent.settings().unwrap().here);
+    let folder = app.dir.path().join("check");
+    let refused = app
+        .agent
+        .run_check(
+            std::path::Path::new(r"C:\no\claude.exe"),
+            std::path::Path::new("mcp.exe"),
+            &folder,
+        )
+        .await;
+    assert!(refused.unwrap_err().to_string().contains("main device"));
+}
+
+#[test]
+fn a_pc_that_ran_checks_stays_the_main_device() {
+    let app = TestApp::new(vec![mine("1", "buy milk", 60)]);
+    on(&app);
+    with_todo(&app, "buy milk");
+    app.conn()
+        .execute("DELETE FROM kv WHERE key = 'agent.here'", [])
+        .unwrap();
+    assert!(app.agent.settings().unwrap().here);
+}
+
+#[test]
+fn done_ones_stay_in_the_list_for_a_week() {
+    let app = TestApp::new(vec![mine("1", "buy milk", 60)]);
+    on(&app);
+    let (id, _) = with_todo(&app, "buy milk");
+    app.agent.set_todo_state(id, State::Done).unwrap();
+    let all = app.agent.todos().unwrap();
+    assert_eq!((all.len(), all[0].state), (1, State::Done));
 }

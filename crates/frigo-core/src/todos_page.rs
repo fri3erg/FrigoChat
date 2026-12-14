@@ -8,7 +8,9 @@ use rusqlite::Connection;
 
 use crate::db::todos::{self, State, Todo};
 
-/// The order of the sections, and their titles.
+/// How long finished to-dos stay in sight.
+pub const CLOSED_SHOWN_SECS: i64 = 7 * 86_400;
+/// The order of the sections of open to-dos, and their titles.
 const SECTIONS: [(&str, &str); 3] = [
     ("reminder", "Reminders"),
     ("everyday", "Everyday"),
@@ -16,16 +18,30 @@ const SECTIONS: [(&str, &str); 3] = [
 ];
 
 const STYLE: &str = "
-body { background: #000; color: #e8e8e8; font: 16px/1.5 'Segoe UI', system-ui, sans-serif; margin: 0; }
-main { max-width: 40rem; margin: 0 auto; padding: 2rem 1.25rem; }
-h1 { font-size: 1.5rem; font-weight: 600; margin: 0 0 1.5rem; }
-h2 { color: #3fbf6f; font-size: 1rem; font-weight: 600; margin: 1.75rem 0 .5rem; }
-ul { list-style: none; margin: 0; padding: 0; }
-li { border-left: 3px solid #17703c; padding: .4rem 0 .4rem .75rem; margin: .35rem 0; }
-.due { color: #9a9a9a; font-size: .875rem; }
-.probably { opacity: .55; border-left-style: dashed; }
-.evidence { color: #9a9a9a; font-size: .875rem; font-style: italic; }
-footer { color: #6a6a6a; font-size: .8125rem; margin-top: 2.5rem; }
+:root { color-scheme: dark; }
+body { background: #000; color: #e3e9e5; font: 17px/1.45 'Segoe UI Variable Text', 'Segoe UI', system-ui, sans-serif; margin: 0; }
+main { max-width: 52rem; margin: 0 auto; padding: 2.5rem 1.5rem 3rem; }
+header { display: flex; align-items: baseline; justify-content: space-between; gap: 1rem; flex-wrap: wrap;
+  border-bottom: 1px solid #12271b; padding-bottom: 1rem; }
+h1 { font: 600 2.25rem Bahnschrift, 'Segoe UI Variable Display', sans-serif; margin: 0; }
+.summary { color: #84948a; }
+h2 { font: 600 1.05rem Bahnschrift, 'Segoe UI', sans-serif; color: #35a266; margin: 2rem 0 .6rem; }
+ul { list-style: none; margin: 0; padding: 0; display: grid; gap: .5rem; }
+li { background: #0a1610; border: 1px solid #12271b; border-left: 4px solid #17703c; border-radius: 10px;
+  padding: .8rem 1rem; display: grid; grid-template-columns: 1fr auto; gap: .15rem 1rem; }
+.what { font-size: 1.1rem; overflow-wrap: anywhere; }
+.status { align-self: start; font-size: .8rem; font-weight: 600; padding: .15rem .6rem; border-radius: 999px;
+  background: #0b2818; color: #6fd39b; white-space: nowrap; }
+.meta { grid-column: 1 / -1; color: #84948a; font-size: .875rem; display: flex; flex-wrap: wrap; gap: .25rem 1.1rem; }
+.overdue { color: #ff9b92; font-weight: 600; }
+.evidence { grid-column: 1 / -1; color: #b7c4bb; font-style: italic; font-size: .9rem; }
+li.probably { border-left-color: #d8a93b; }
+li.probably .status { background: #2b2208; color: #f0c766; }
+li.closed { opacity: .6; border-left-color: #2a3a30; }
+li.closed .what { text-decoration: line-through; text-decoration-color: #84948a; }
+li.closed .status { background: #141c17; color: #9aa89f; }
+.empty { color: #84948a; font-size: 1.1rem; margin-top: 2rem; }
+footer { color: #5d6b62; font-size: .85rem; margin-top: 3rem; }
 ";
 
 fn escape(text: &str) -> String {
@@ -54,17 +70,67 @@ pub fn due(due: &str) -> String {
     }
 }
 
-fn item(t: &Todo) -> String {
-    let probably = t.state == State::ProbablyDone;
-    let mut li = format!(
-        "<li{}>{}",
-        if probably { r#" class="probably""# } else { "" },
-        escape(&t.text)
-    );
-    if let Some(when) = &t.due {
-        li += &format!(r#" <span class="due">{}</span>"#, escape(&due(when)));
+/// Whether a due time has passed: a day without a time, once that day is over.
+pub fn overdue(due: &str, now: i64) -> bool {
+    let Some(now) = DateTime::from_timestamp(now, 0).map(|n| n.with_timezone(&Local).naive_local())
+    else {
+        return false;
+    };
+    if let Ok(at) = NaiveDateTime::parse_from_str(due, "%Y-%m-%dT%H:%M") {
+        return at < now;
     }
-    if probably {
+    NaiveDate::parse_from_str(due, "%Y-%m-%d").is_ok_and(|day| day < now.date())
+}
+
+fn at(ts: i64) -> String {
+    DateTime::from_timestamp(ts, 0)
+        .map(|at| {
+            at.with_timezone(&Local)
+                .format("%a %-d %b %H:%M")
+                .to_string()
+        })
+        .unwrap_or_default()
+}
+
+fn status(state: State) -> &'static str {
+    match state {
+        State::Open => "Open",
+        State::ProbablyDone => "Probably done",
+        State::Done => "Done",
+        State::Dismissed => "Dismissed",
+    }
+}
+
+fn item(t: &Todo, now: i64) -> String {
+    let class = match t.state {
+        State::Open => "",
+        State::ProbablyDone => r#" class="probably""#,
+        State::Done | State::Dismissed => r#" class="closed""#,
+    };
+    let mut meta = Vec::new();
+    if let Some(when) = &t.due {
+        let late = matches!(t.state, State::Open | State::ProbablyDone) && overdue(when, now);
+        meta.push(match late {
+            true => format!(
+                r#"<span class="overdue">Overdue: {}</span>"#,
+                escape(&due(when))
+            ),
+            false => format!("<span>Due {}</span>", escape(&due(when))),
+        });
+    }
+    meta.push(format!("<span>Added {}</span>", at(t.created)));
+    match t.state {
+        State::Done => meta.push(format!("<span>Done {}</span>", at(t.changed))),
+        State::Dismissed => meta.push(format!("<span>Dismissed {}</span>", at(t.changed))),
+        _ => {}
+    }
+    let mut li = format!(
+        r#"<li{class}><span class="what">{}</span><span class="status">{}</span><div class="meta">{}</div>"#,
+        escape(&t.text),
+        status(t.state),
+        meta.join("")
+    );
+    if t.state == State::ProbablyDone {
         let evidence = t.evidence.as_deref().unwrap_or_default();
         li += &format!(
             r#"<div class="evidence">Probably done: {}</div>"#,
@@ -74,28 +140,48 @@ fn item(t: &Todo) -> String {
     li + "</li>"
 }
 
+fn section(title: &str, items: &[&Todo], now: i64) -> String {
+    if items.is_empty() {
+        return String::new();
+    }
+    let items: Vec<String> = items.iter().map(|t| item(t, now)).collect();
+    format!("<h2>{title}</h2>\n<ul>\n{}\n</ul>\n", items.join("\n"))
+}
+
 pub fn render(todos: &[Todo], now: i64) -> String {
-    let mut body = String::new();
-    for (category, title) in SECTIONS {
-        let items: Vec<String> = todos
-            .iter()
-            .filter(|t| t.category == category)
-            .map(item)
-            .collect();
-        if !items.is_empty() {
-            body += &format!("<h2>{title}</h2>\n<ul>\n{}\n</ul>\n", items.join("\n"));
-        }
-    }
-    let others: Vec<String> = todos
+    let open = |t: &&Todo| t.state == State::Open;
+    let probably: Vec<&Todo> = todos
         .iter()
-        .filter(|t| !SECTIONS.iter().any(|(c, _)| *c == t.category))
-        .map(item)
+        .filter(|t| t.state == State::ProbablyDone)
         .collect();
-    if !others.is_empty() {
-        body += &format!("<h2>Other</h2>\n<ul>\n{}\n</ul>\n", others.join("\n"));
+    let mut body = section("Check these", &probably, now);
+    for (category, title) in SECTIONS {
+        let items: Vec<&Todo> = todos
+            .iter()
+            .filter(open)
+            .filter(|t| t.category == category)
+            .collect();
+        body += &section(title, &items, now);
     }
-    if todos.is_empty() {
-        body += "<p>Nothing to do.</p>\n";
+    let others: Vec<&Todo> = todos
+        .iter()
+        .filter(open)
+        .filter(|t| !SECTIONS.iter().any(|(c, _)| *c == t.category))
+        .collect();
+    body += &section("Other", &others, now);
+    let mut closed: Vec<&Todo> = todos
+        .iter()
+        .filter(|t| matches!(t.state, State::Done | State::Dismissed))
+        .collect();
+    closed.sort_by_key(|t| std::cmp::Reverse(t.changed));
+    body += &section("Done lately", &closed, now);
+    let count = todos.iter().filter(open).count();
+    if count + probably.len() == 0 {
+        body += r#"<p class="empty">Nothing to do.</p>"#;
+    }
+    let mut summary = format!("{count} open");
+    if !probably.is_empty() {
+        summary += &format!(", {} to check", probably.len());
     }
     let updated = DateTime::from_timestamp(now, 0)
         .map(|at| at.with_timezone(&Local).format("%H:%M").to_string())
@@ -107,12 +193,12 @@ pub fn render(todos: &[Todo], now: i64) -> String {
 <meta charset="utf-8">
 <meta http-equiv="refresh" content="30">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>To-dos</title>
+<title>To-dos ({count})</title>
 <style>{STYLE}</style>
 </head>
 <body>
 <main>
-<h1>To-dos</h1>
+<header><h1>To-dos</h1><span class="summary">{summary}</span></header>
 {body}<footer>Updated {updated}. Tick to-dos off in FrigoChat.</footer>
 </main>
 </body>
@@ -123,7 +209,8 @@ pub fn render(todos: &[Todo], now: i64) -> String {
 
 /// Writes the page whole: to a file next to it first, then in its place.
 pub fn write(conn: &Connection, path: &Path) -> Result<()> {
-    let page = render(&todos::listed(conn)?, crate::unix_now());
+    let now = crate::unix_now();
+    let page = render(&todos::shown(conn, now - CLOSED_SHOWN_SECS)?, now);
     let temporary = path.with_extension("html.tmp");
     std::fs::write(&temporary, page)?;
     std::fs::rename(&temporary, path)?;
@@ -150,7 +237,8 @@ mod tests {
             due: due.map(Into::into),
             state,
             evidence: evidence.map(Into::into),
-            created: 1,
+            created: 1_797_260_000,
+            changed: 1_797_268_000,
         }
     }
 
@@ -193,13 +281,51 @@ mod tests {
             page.find("milk").unwrap(),
             page.find("party").unwrap(),
         );
-        assert!(reminder < everyday && everyday < esn, "{page}");
+        assert!(
+            everyday < reminder && reminder < esn,
+            "probably done first, then by category: {page}"
+        );
         assert!(page.contains("Tue 15 Dec 10:00"), "{page}");
         assert!(page.contains("Wed 16 Dec"), "{page}");
         assert!(
             page.contains(r#"class="probably""#) && page.contains("Anna got it"),
             "{page}"
         );
+    }
+
+    #[test]
+    fn closed_ones_show_their_status_and_time() {
+        let page = render(
+            &[todo(1, "milk", "everyday", None, State::Done, None)],
+            1_797_270_000,
+        );
+        assert!(
+            page.contains(r#"class="closed""#) && page.contains("Done"),
+            "{page}"
+        );
+        let finished = DateTime::from_timestamp(1_797_268_000, 0)
+            .unwrap()
+            .with_timezone(&Local);
+        assert!(
+            page.contains(&finished.format("%H:%M").to_string()),
+            "{page}"
+        );
+    }
+
+    #[test]
+    fn overdue_is_marked() {
+        let page = render(
+            &[todo(
+                1,
+                "call",
+                "reminder",
+                Some("2026-12-14T10:00"),
+                State::Open,
+                None,
+            )],
+            1_797_300_000,
+        );
+        assert!(page.contains("overdue"), "{page}");
     }
 
     #[test]

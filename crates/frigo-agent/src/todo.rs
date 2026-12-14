@@ -166,7 +166,8 @@ impl Agent {
     }
 
     pub fn todos(&self) -> Result<Vec<Todo>> {
-        self.runtime.with_writer(todos::listed)
+        let since = unix_now() - frigo_core::todos_page::CLOSED_SHOWN_SECS;
+        self.runtime.with_writer(|conn| todos::shown(conn, since))
     }
 
     /// The user ticks a to-do off, dismisses it, or opens it again.
