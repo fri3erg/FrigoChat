@@ -8,6 +8,7 @@ pub mod pictures;
 pub mod polls;
 pub mod search;
 pub mod stickers;
+pub mod todos;
 pub mod views;
 
 use std::path::Path;
@@ -26,6 +27,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("v6_edits.sql"),
     include_str!("v7_agent.sql"),
     include_str!("v8_actions.sql"),
+    include_str!("v9_todos.sql"),
 ];
 
 /// Opens the database, creating or upgrading the schema as needed.
@@ -118,6 +120,16 @@ mod tests {
             .query_row("SELECT count(*) FROM kv", [], |r| r.get(0))
             .unwrap();
         assert_eq!(kept, 1, "reopening must keep existing rows");
+    }
+
+    #[test]
+    fn the_schema_is_version_9() {
+        let dir = tempfile::tempdir().unwrap();
+        let conn = open(&dir.path().join("v.db")).unwrap();
+        let version: i64 = conn
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(version, 9);
     }
 
     #[test]
