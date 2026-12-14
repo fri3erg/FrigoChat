@@ -95,8 +95,13 @@ export interface Wanted {
 export const onAgentDraft = (take: (wanted: Wanted) => void) => listen<Wanted>('agent-draft', (e) => take(e.payload))
 /** To be sent, if the user agrees. */
 export const onAgentAsk = (ask: (wanted: Wanted) => void) => listen<Wanted>('agent-ask', (e) => ask(e.payload))
-/** `yes`: the draft is in the box, or it may be sent. */
-export const answerDesk = (id: number, yes: boolean) => invoke<void>('answer_desk', { id, yes })
+/** For a draft: `yes` when it is in the box, `in_use` when something else is, `open` when the user writes in that chat. */
+export type DeskAnswer = 'yes' | 'no' | 'in_use' | 'open'
+export const answerDesk = (id: number, answer: DeskAnswer) => invoke<void>('answer_desk', { id, answer })
+/** The window listens for drafts and questions. */
+export const deskReady = () => invoke<void>('desk_ready')
+/** A question that is no longer asked. */
+export const onAgentAskExpired = (gone: (id: number) => void) => listen<number>('agent-ask-expired', (e) => gone(e.payload))
 
 type Link = 'added' | 'not_added' | 'not_installed'
 export interface Assistant {

@@ -13,6 +13,7 @@ mod testing;
 
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::Result;
 use async_trait::async_trait;
@@ -35,13 +36,23 @@ pub struct Draft {
     pub quoted: Option<String>,
 }
 
+/// What became of a draft.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Drafted {
+    Taken,
+    /// Something is in the message box already.
+    BoxInUse,
+    /// The user is writing in that chat right now.
+    UserInChat,
+}
+
 /// The app's window.
 #[async_trait]
 pub trait Desk: Send + Sync {
-    /// Puts a draft in the message box of its chat. False if something is there already.
-    async fn draft(&self, draft: Draft) -> Result<bool>;
-    /// Asks the user whether to send this.
-    async fn confirm(&self, ask: Draft) -> Result<bool>;
+    /// Puts a draft in the message box of its chat, if it can.
+    async fn draft(&self, draft: Draft) -> Result<Drafted>;
+    /// Asks the user whether to send this. `None` if they don't answer in time.
+    async fn confirm(&self, ask: Draft, within: Duration) -> Result<Option<bool>>;
 }
 
 pub struct Agent {

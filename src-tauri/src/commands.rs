@@ -16,7 +16,7 @@ use serde::Serialize;
 use tauri::State;
 use tauri::ipc::{InvokeBody, Request};
 
-use crate::agent::Window;
+use crate::agent::{self, Window};
 
 type App<'a> = State<'a, Arc<Runtime>>;
 /// Errors are shown to the user, so they carry their causes.
@@ -252,8 +252,14 @@ pub async fn emoji_used(app: App<'_>, emoji: String) -> Answer<()> {
 
 /// The window's answer to a draft or a question of the assistant.
 #[tauri::command]
-pub fn answer_desk(window: State<'_, Arc<Window>>, id: u64, yes: bool) {
-    window.answer(id, yes);
+pub fn answer_desk(window: State<'_, Arc<Window>>, id: u64, answer: agent::Answer) {
+    window.answer(id, answer);
+}
+
+/// The window listens for drafts and questions.
+#[tauri::command]
+pub fn desk_ready(window: State<'_, Arc<Window>>) {
+    window.listening();
 }
 
 #[tauri::command]
@@ -271,7 +277,7 @@ pub struct Links {
 #[tauri::command]
 pub async fn get_links() -> Answer<Links> {
     let links = tauri::async_runtime::spawn_blocking(|| {
-        let app = std::env::current_exe()?;
+        let app = agent::copy_for_assistants()?;
         let state = |target| connect::state(target, &app);
         anyhow::Ok(Links {
             code: state(Target::Code),
@@ -290,7 +296,7 @@ pub async fn set_assistant(agent: State<'_, Arc<Agent>>, enabled: bool, ask: boo
 #[tauri::command]
 pub async fn add_to_claude(target: Target) -> Answer<()> {
     let added = tauri::async_runtime::spawn_blocking(move || {
-        connect::add(target, &std::env::current_exe()?)
+        connect::add(target, &agent::copy_for_assistants()?)
     });
     answer(added.await.map_err(Into::into).flatten())
 }

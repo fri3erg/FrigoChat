@@ -213,11 +213,17 @@ async fn a_draft_reaches_the_window() {
     };
     assert_eq!(app.desk.drafts.lock().unwrap()[..], [expected]);
 
-    app.desk.refuses.store(true, Ordering::SeqCst);
+    *app.desk.drafted.lock().unwrap() = crate::Drafted::BoxInUse;
     let answer = app.agent.draft(&chat, Some("look"), &[], None).await;
     assert_eq!(
         answer.unwrap(),
         "The message box of \"Anna\" is not empty, so nothing was changed."
+    );
+    *app.desk.drafted.lock().unwrap() = crate::Drafted::UserInChat;
+    let answer = app.agent.draft(&chat, Some("look"), &[], None).await;
+    assert_eq!(
+        answer.unwrap(),
+        "The user is writing in the chat with \"Anna\" right now, so nothing was changed."
     );
     assert!(sent(&app).is_empty());
 }
@@ -373,4 +379,55 @@ async fn changed_while_waiting(enabled: bool, ask: bool, why: &str) {
     let error = answer.unwrap_err().to_string();
     assert!(error.contains(why), "{error}");
     assert_eq!(sent(&app), ["a"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_unanswered_question_sends_nothing_in_time() {
+    let app = app();
+    app.agent
+        .set_settings(Settings {
+            enabled: true,
+            ask: true,
+        })
+        .unwrap();
+    app.desk.silent.store(true, Ordering::SeqCst);
+    let start = Instant::now();
+    let answer = app.agent.send(&app.chat(ANNA), Some("a"), &[], None).await;
+    assert_eq!(
+        answer.unwrap(),
+        "The user did not answer in time, so nothing was sent."
+    );
+    assert!(start.elapsed() < Duration::from_secs(45));
+    assert!(sent(&app).is_empty());
+    assert_eq!(results(&app), ["not sent"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_answer_comes_before_the_assistant_gives_up() {
+    let mut fake = FakeWaClient::new(vec![]);
+    fake.never_answers = true;
+    let app = with(fake);
+    let files = [
+        file(&app, "a.pdf"),
+        file(&app, "b.pdf"),
+        file(&app, "c.pdf"),
+    ];
+    let start = Instant::now();
+    let answer = app.agent.send(&app.chat(ANNA), None, &files, None).await;
+    assert!(start.elapsed() <= Duration::from_secs(45));
+    let answer = answer.unwrap();
+    assert!(answer.contains("may still arrive"), "{answer}");
+    assert!(answer.contains("2 were not sent"), "{answer}");
+    assert_eq!(results(&app), ["not confirmed"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_send_that_waits_too_long_for_its_turn_is_not_made() {
+    let app = app();
+    // Another send that doesn't end.
+    let _busy = app.agent.last_send.lock().await;
+    let answer = app.agent.send(&app.chat(ANNA), Some("b"), &[], None).await;
+    let answer = answer.unwrap();
+    assert!(answer.starts_with("Not sent: another send"), "{answer}");
+    assert!(sent(&app).is_empty());
 }

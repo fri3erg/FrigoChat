@@ -145,7 +145,8 @@ mockIPC(
         { ts: now - 200, action: 'read_chat', name: 'Moving day', detail: '30 messages', result: 'ok' },
         { ts: now - 90_000, action: 'find_chats', name: null, detail: '3 chats', result: 'ok' },
       ]
-      case 'answer_desk': return void ((window as any).answers ??= []).push([args.id, args.yes])
+      case 'answer_desk': return void ((window as any).answers ??= []).push([args.id, args.answer])
+      case 'desk_ready': return
       case 'leave_group': return change(args.group, { left: true })
       case 'list_stickers': return { fetching: false, stickers: Object.entries(stickers).map(([hash, last_used]) => ({ hash, favorite: hash.startsWith('f'), last_used, local_path: hash === 'f7' ? null : hash })) }
       case 'fetch_stickers': return

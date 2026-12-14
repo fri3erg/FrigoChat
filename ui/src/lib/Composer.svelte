@@ -1,4 +1,5 @@
 <script module lang="ts">
+  import { SvelteSet } from 'svelte/reactivity'
   import type { Jid, MessageView } from './api'
 
   export interface Attachment {
@@ -13,6 +14,8 @@
     quote: MessageView | null
     files: Attachment[]
   }
+  /** Chats whose message is being sent. */
+  export const busy = new SvelteSet<Jid>()
   export const attached = (path: string): Attachment => ({ path, name: path.split(/[\\/]/).pop() ?? path })
 </script>
 
@@ -49,6 +52,7 @@
   async function send() {
     if (!ready) return
     sending = true
+    busy.add(chat)
     const [to, from] = [chat, draft]
     const { text, quote } = from
     const files = [...from.files]
@@ -72,6 +76,7 @@
       from.quote ??= quote
     }
     sending = false
+    busy.delete(to)
     if (accepted) onsent()
   }
 

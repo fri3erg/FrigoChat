@@ -9,13 +9,13 @@ use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use async_trait::async_trait;
-use frigo_agent::{Agent, Desk, Draft, connect, pipe};
+use frigo_agent::{Agent, Desk, Draft, Drafted, connect, pipe};
 use frigo_runtime::Runtime;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager};
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, watch};
 
 use crate::desktop::{self, Outside};
 
@@ -24,8 +24,10 @@ pub const MCP: &str = "mcp";
 
 const DRAFT_EVENT: &str = "agent-draft";
 const ASK_EVENT: &str = "agent-ask";
+const EXPIRED_EVENT: &str = "agent-ask-expired";
 const DRAFT_WITHIN: Duration = Duration::from_secs(10);
-const ANSWER_WITHIN: Duration = Duration::from_secs(300);
+/// After a start in the background, the window takes a moment to load.
+const READY_WITHIN: Duration = Duration::from_secs(20);
 
 const DETACHED_PROCESS: u32 = 0x8;
 const CREATE_NEW_PROCESS_GROUP: u32 = 0x200;
@@ -35,8 +37,22 @@ const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
 pub struct Window {
     app: AppHandle,
     outside: Sender<Outside>,
-    waiting: Mutex<HashMap<u64, oneshot::Sender<bool>>>,
+    waiting: Mutex<HashMap<u64, oneshot::Sender<Answer>>>,
     next: AtomicU64,
+    /// Set once the window listens: what is said before is lost.
+    ready: watch::Sender<bool>,
+}
+
+/// What the window says to a draft or a question.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Answer {
+    Yes,
+    No,
+    /// Something is in the message box, or being sent from it.
+    InUse,
+    /// The user is writing in that chat.
+    Open,
 }
 
 #[derive(Clone, Serialize)]
@@ -46,8 +62,7 @@ struct Wanted {
 }
 
 impl Window {
-    /// What the window says about a draft or a question.
-    pub fn answer(&self, id: u64, yes: bool) {
+    pub fn answer(&self, id: u64, answer: Answer) {
         let waiting = self
             .waiting
             .lock()
@@ -55,44 +70,85 @@ impl Window {
             .remove(&id);
         if let Some(waiting) = waiting {
             // Nobody waits any more when the time is up.
-            let _ = waiting.send(yes);
+            let _ = waiting.send(answer);
         }
     }
 
-    async fn want(&self, event: &str, draft: Draft, within: Duration) -> Result<bool> {
+    fn waiting(&self) -> std::sync::MutexGuard<'_, HashMap<u64, oneshot::Sender<Answer>>> {
+        self.waiting.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub fn listening(&self) {
+        self.ready.send_replace(true);
+    }
+
+    /// `None` when the time is up.
+    async fn want(&self, event: &str, draft: Draft, within: Duration) -> Result<Option<Answer>> {
+        let mut ready = self.ready.subscribe();
+        // Kept to one statement: what `wait_for` returns can't wait across threads.
+        let listens = matches!(
+            tokio::time::timeout(READY_WITHIN, ready.wait_for(|ready| *ready)).await,
+            Ok(Ok(_))
+        );
+        ensure!(listens, "The window of FrigoChat did not answer.");
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         let (answered, answer) = oneshot::channel();
-        let waiting = || self.waiting.lock().unwrap_or_else(|e| e.into_inner());
-        waiting().insert(id, answered);
+        self.waiting().insert(id, answered);
         self.app.emit(event, Wanted { id, draft })?;
         let answer = tokio::time::timeout(within, answer).await;
-        waiting().remove(&id);
-        answer
-            .ok()
-            .and_then(Result::ok)
-            .context("The window of FrigoChat did not answer.")
+        self.waiting().remove(&id);
+        if answer.is_err() {
+            // So that nobody answers a question that is no longer asked.
+            self.app.emit(EXPIRED_EVENT, id)?;
+        }
+        Ok(answer.ok().and_then(Result::ok))
     }
 }
 
 #[async_trait]
 impl Desk for Window {
-    async fn draft(&self, draft: Draft) -> Result<bool> {
+    async fn draft(&self, draft: Draft) -> Result<Drafted> {
         let ready = Outside::DraftReady {
             chat: draft.chat.clone(),
             name: draft.name.clone(),
         };
-        let taken = self.want(DRAFT_EVENT, draft, DRAFT_WITHIN).await?;
-        if taken {
-            // Not by showing the window: the user is typing to the assistant, and their next Enter would send the
-            // draft.
-            let _ = self.outside.send(ready);
-        }
-        Ok(taken)
+        let answer = self.want(DRAFT_EVENT, draft, DRAFT_WITHIN).await?;
+        Ok(
+            match answer.context("The window of FrigoChat did not answer.")? {
+                Answer::Yes => {
+                    // Not by showing the window: the user is typing to the assistant, and their next Enter would send
+                    // the draft.
+                    let _ = self.outside.send(ready);
+                    Drafted::Taken
+                }
+                Answer::Open => Drafted::UserInChat,
+                Answer::No | Answer::InUse => Drafted::BoxInUse,
+            },
+        )
     }
 
-    async fn confirm(&self, ask: Draft) -> Result<bool> {
-        desktop::show_window(&self.app, None);
-        self.want(ASK_EVENT, ask, ANSWER_WITHIN).await
+    async fn confirm(&self, ask: Draft, within: Duration) -> Result<Option<bool>> {
+        let window = self.app.get_webview_window("main");
+        let was_shown = window
+            .as_ref()
+            .is_some_and(|w| w.is_visible().unwrap_or(false));
+        // The question first: until it is there, keys would go to the message box.
+        let answer = async {
+            let answer = self.want(ASK_EVENT, ask, within);
+            tokio::pin!(answer);
+            tokio::select! {
+                answer = &mut answer => answer,
+                () = tokio::time::sleep(Duration::from_millis(300)) => {
+                    desktop::show_window(&self.app, None);
+                    answer.await
+                }
+            }
+        };
+        let answer = answer.await?;
+        if !was_shown && let Some(window) = window {
+            let _ = window.hide();
+        }
+        Ok(answer.map(|a| a == Answer::Yes))
     }
 }
 
@@ -103,6 +159,7 @@ pub fn start(app: &AppHandle, runtime: Arc<Runtime>, outside: Sender<Outside>) {
         outside,
         waiting: Mutex::default(),
         next: AtomicU64::new(1),
+        ready: watch::Sender::new(false),
     });
     let paths = app.path();
     let folders = [
@@ -113,6 +170,11 @@ pub fn start(app: &AppHandle, runtime: Arc<Runtime>, outside: Sender<Outside>) {
     let folders: Vec<PathBuf> = folders.into_iter().flatten().collect();
     let agent = Agent::new(runtime, window.clone(), folders);
     app.manage(window);
+    // Assistants added for an older place of the app are pointed to the copy.
+    std::thread::spawn(|| match copy_for_assistants() {
+        Ok(copy) => connect::follow(&copy),
+        Err(e) => tracing::warn!("no copy for assistants: {e:#}"),
+    });
     app.manage(agent.clone());
     tauri::async_runtime::spawn(async move {
         let served = async { pipe::serve(agent, &pipe::name()?).await };
@@ -138,8 +200,27 @@ pub fn forward() -> ! {
     std::process::exit(i32::from(passed.is_err()));
 }
 
+/// The copy of the app that assistants start, brought up to date if it can be. The installer of an update ends every
+/// program with the app's name, and that would leave every open assistant without the tools.
+pub fn copy_for_assistants() -> Result<PathBuf> {
+    let local = std::env::var_os("LOCALAPPDATA").context("no folder for app data")?;
+    let copy = connect::copy_for_assistants(local.as_ref());
+    let this = std::env::current_exe()?;
+    let size = |p: &std::path::Path| std::fs::metadata(p).map(|m| m.len()).ok();
+    if size(&copy) != size(&this)
+        || copy.metadata().and_then(|m| m.modified()).ok() < this.metadata()?.modified().ok()
+    {
+        std::fs::create_dir_all(copy.parent().context("no folder")?)?;
+        // Fails while assistants use the old one, which still works.
+        if let Err(e) = std::fs::copy(&this, &copy) {
+            tracing::warn!("could not update the copy for assistants: {e}");
+        }
+    }
+    Ok(copy)
+}
+
 fn start_app() -> Result<()> {
-    let app = std::env::current_exe()?;
+    let app = connect::app_of(&std::env::current_exe()?);
     if connect::in_a_package() {
         // Started from here, the app might see another copy of its own data. Explorer starts it outside, though with
         // its window.

@@ -1,10 +1,10 @@
 <script lang="ts">
   import { getCurrentWebview } from '@tauri-apps/api/webview'
   import { onMount } from 'svelte'
-  import { answerDesk, closeChat, getMe, getMessage, getStatus, listChats, onAgentAsk, onAgentDraft, onEvent, onOpenChat, openChat, type Chat, type Jid, type MessageView, type UiEvent, type Wanted } from './lib/api'
+  import { answerDesk, closeChat, getMe, getMessage, getStatus, listChats, deskReady, onAgentAsk, onAgentAskExpired, onAgentDraft, onEvent, onOpenChat, openChat, type Chat, type Jid, type MessageView, type UiEvent, type Wanted } from './lib/api'
   import AskToSend from './lib/AskToSend.svelte'
   import ChatList from './lib/ChatList.svelte'
-  import Composer, { attached, type Draft } from './lib/Composer.svelte'
+  import Composer, { attached, busy, type Draft } from './lib/Composer.svelte'
   import { Conversation } from './lib/conversation.svelte'
   import ConversationView from './lib/ConversationView.svelte'
   import QrScreen from './lib/QrScreen.svelte'
@@ -144,12 +144,13 @@
 
   /** Puts what the assistant wrote in the message box, unless something is there. */
   async function takeDraft({ id, draft: { chat: jid, text, files, quoted } }: Wanted) {
-    const quote = quoted ? await getMessage(jid, quoted).catch(() => null) : null
-    if (inUse(drafts[jid])) return answerDesk(id, false)
-    drafts[jid] = { text, quote, files: files.map(attached) }
     // Not under the user's hands: what they are typing would go there.
+    if (jid === open?.chat && document.hasFocus()) return answerDesk(id, 'open')
+    const quote = quoted ? await getMessage(jid, quoted).catch(() => null) : null
+    if (inUse(drafts[jid]) || busy.has(jid)) return answerDesk(id, 'in_use')
+    drafts[jid] = { text, quote, files: files.map(attached) }
+    await answerDesk(id, 'yes')
     if (!document.hasFocus()) await openJid(jid)
-    await answerDesk(id, true)
   }
 
   function close() {
@@ -254,6 +255,7 @@
       onEvent(handle),
       onAgentDraft((wanted) => attempt('Could not take the draft', () => takeDraft(wanted))),
       onAgentAsk((wanted) => asking?.ask(wanted)),
+      onAgentAskExpired((id) => asking?.expire(id)),
       onOpenChat((jid) => {
         photo = null
         document.querySelector<HTMLDialogElement>('dialog[open]')?.close()
@@ -269,6 +271,7 @@
     ]
     attempt('Could not start', async () => {
       await Promise.all(stops)
+      await deskReady()
       const now = await getStatus()
       if (now && !status) handle(now)
       await refreshChats()

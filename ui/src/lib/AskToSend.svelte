@@ -7,7 +7,15 @@
   let box = $state<HTMLDialogElement>()
   let yes = false
 
+  /** It was asked too long ago: the answer no longer counts. */
+  export function expire(id: number) {
+    if (asked?.id === id) box?.close()
+    else questions = questions.filter((q) => q.id !== id)
+  }
+
   export function ask(question: Wanted) {
+    // Keys meant for another program must not reach a message box meanwhile. One shown already has them.
+    if (!asked) (document.activeElement as HTMLElement | null)?.blur()
     questions = [...questions, question]
   }
 
@@ -20,7 +28,9 @@
   /** Closing it in any way but with Send means no. */
   function closed() {
     const { id } = asked
-    answerDesk(id, yes).catch(() => {})
+    answerDesk(id, yes ? 'yes' : 'no').catch(() => {})
+    // Focus would go back to a message box, and keys meant for another program would land there.
+    ;(document.activeElement as HTMLElement | null)?.blur()
     questions = questions.slice(1)
   }
 

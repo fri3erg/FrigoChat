@@ -81,6 +81,7 @@ fn main() {
             commands::set_archived,
             commands::leave_group,
             commands::answer_desk,
+            commands::desk_ready,
             commands::get_assistant,
             commands::get_links,
             commands::set_assistant,

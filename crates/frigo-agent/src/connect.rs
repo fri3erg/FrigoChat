@@ -11,6 +11,8 @@ use windows::Win32::Storage::Packaging::Appx::GetCurrentPackageFullName;
 
 const SERVER: &str = "frigochat";
 const CONFIG: &str = "claude_desktop_config.json";
+/// Its own name: updating the app ends every program called like the app.
+const COPY: &str = "frigochat-mcp.exe";
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
@@ -26,6 +28,22 @@ pub enum Link {
     Added,
     NotAdded,
     NotInstalled,
+}
+
+/// Where the copy of the app is that assistants start.
+pub fn copy_for_assistants(local_data: &Path) -> PathBuf {
+    local_data.join(r"FrigoChat\mcp").join(COPY)
+}
+
+/// The app itself, also when this is the copy for assistants.
+pub fn app_of(this: &Path) -> PathBuf {
+    match this.file_name() {
+        Some(name) if name == COPY => {
+            let folder = this.parent().and_then(Path::parent).unwrap_or(this);
+            folder.join("frigochat.exe")
+        }
+        _ => this.to_path_buf(),
+    }
 }
 
 /// Whether that program starts this one, `app`, to reach the tools.
@@ -48,6 +66,30 @@ pub fn state(target: Target, app: &Path) -> Link {
         }
     };
     if added { Link::Added } else { Link::NotAdded }
+}
+
+/// Points what was added for an older place of the app to `app`. Leaves alone what the user never added.
+pub fn follow(app: &Path) {
+    let app_text = app.to_string_lossy();
+    if let Some(claude) = claude_code()
+        && let Ok(told) = run(&claude, &["mcp", "get", SERVER])
+        && !told.contains(&*app_text)
+        && let Err(e) = add(Target::Code, app)
+    {
+        tracing::warn!("could not update the tools in Claude Code: {e:#}");
+    }
+    let config = desktop_config().and_then(|c| std::fs::read_to_string(c).ok());
+    let added = config
+        .as_deref()
+        .map(|c| -> Value { serde_json::from_str(c).unwrap_or_default() });
+    let elsewhere = added
+        .is_some_and(|c| !c["mcpServers"][SERVER].is_null() && !has_server(&c.to_string(), app));
+    if elsewhere
+        && !desktop_is_running()
+        && let Err(e) = add(Target::Desktop, app)
+    {
+        tracing::warn!("could not update the tools in Claude Desktop: {e:#}");
+    }
 }
 
 pub fn add(target: Target, app: &Path) -> Result<()> {
@@ -226,5 +268,14 @@ mod tests {
     #[test]
     fn tests_do_not_run_in_a_package() {
         assert!(!in_a_package());
+    }
+
+    #[test]
+    fn the_copy_for_assistants_starts_the_real_app() {
+        let real = Path::new(r"C:\x\FrigoChat\frigochat.exe");
+        assert_eq!(app_of(real), real);
+        let copy = Path::new(r"C:\x\FrigoChat\mcp\frigochat-mcp.exe");
+        assert_eq!(app_of(copy), real);
+        assert_eq!(copy_for_assistants(Path::new(r"C:\x")), copy);
     }
 }

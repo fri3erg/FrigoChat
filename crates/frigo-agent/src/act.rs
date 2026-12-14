@@ -15,14 +15,18 @@ use serde::{Deserialize, Serialize};
 use tokio::time::Instant;
 
 use crate::read::HIDDEN_OR_SYSTEM;
-use crate::{Agent, Draft, show};
+use crate::{Agent, Draft, Drafted, show};
 
 const SENDS_A_DAY: u32 = 30;
 const MOST_FILES: usize = 10;
 /// Between two sends to other people.
 const PAUSE: Duration = Duration::from_secs(3);
 /// Programs that use tools often give up after a minute.
-const ANSWER_WITHIN: Duration = Duration::from_secs(50);
+const CALL_WITHIN: Duration = Duration::from_secs(45);
+/// For the user to answer, if they want to be asked.
+const ASK_WITHIN: Duration = Duration::from_secs(30);
+/// Between the files of one send.
+const FILE_PAUSE: Duration = Duration::from_secs(1);
 const PINNED: usize = 3;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
@@ -106,13 +110,28 @@ impl Agent {
             self.check_limit()?;
         }
         let (jid, detail) = (chat.jid.clone(), about(&draft));
+        // Whatever happens, the assistant gets an answer before it gives up, or it might send it again.
+        let end = Instant::now() + CALL_WITHIN;
         let asked = self.settings()?.ask;
-        if asked && !self.desk.confirm(draft.clone()).await? {
-            self.log("send", Some(&jid), detail, REFUSED);
-            return Ok("The user chose not to send it.".into());
+        if asked {
+            match self.desk.confirm(draft.clone(), ASK_WITHIN).await? {
+                Some(true) => {}
+                Some(false) => {
+                    self.log("send", Some(&jid), detail, REFUSED);
+                    return Ok("The user chose not to send it.".into());
+                }
+                None => {
+                    self.log("send", Some(&jid), detail, NOT_SENT);
+                    return Ok("The user did not answer in time, so nothing was sent.".into());
+                }
+            }
         }
         // One at a time.
-        let mut last = self.last_send.lock().await;
+        let Ok(mut last) = tokio::time::timeout_at(end, self.last_send.lock()).await else {
+            self.log("send", Some(&jid), detail, NOT_SENT);
+            let answer = "Not sent: another send was still going on. Try again in a moment.";
+            return Ok(answer.into());
+        };
         if others {
             self.check_limit()?;
             if let Some(last) = *last {
@@ -131,7 +150,7 @@ impl Agent {
         if others {
             *last = Some(Instant::now());
         }
-        let (result, answer) = self.send_now(&draft).await;
+        let (result, answer) = self.send_now(&draft, end).await;
         if others {
             *last = Some(Instant::now());
         }
@@ -145,43 +164,62 @@ impl Agent {
     }
 
     /// Returns the result for the log, and the answer for the assistant.
-    async fn send_now(&self, draft: &Draft) -> (&'static str, String) {
+    async fn send_now(&self, draft: &Draft, end: Instant) -> (&'static str, String) {
         let name = show::name(&draft.name);
-        let not_sent = |why: &str| {
-            let answer = format!("Not sent: {why}. Nothing else was tried.");
-            (NOT_SENT, answer)
-        };
         if !matches!(
             self.runtime.status(),
             None | Some(UiEvent::Connection(ConnState::Connected))
         ) {
-            return not_sent("FrigoChat is not connected to WhatsApp right now");
+            let why = "Not sent: FrigoChat is not connected to WhatsApp right now. Nothing else was tried.";
+            return (NOT_SENT, why.into());
         }
         let count = draft.files.len().max(1);
         for done in 0..count {
-            let failure = match self.send_part(draft, done).await {
-                Ok(Ack::Pending) if done == 0 => {
+            if done > 0 {
+                tokio::time::sleep(FILE_PAUSE).await;
+            }
+            let rest = count - done - 1;
+            let failure = match self.send_part(draft, done, end).await {
+                Ok(Ack::Pending) if count == 1 => {
                     let answer = "WhatsApp has not confirmed it yet. Don't send it again: the user can see in \
                                   FrigoChat whether it went out.";
                     return (NOT_CONFIRMED, answer.into());
                 }
-                Ok(Ack::Pending) => "WhatsApp has not confirmed the next one yet".to_string(),
+                Ok(Ack::Pending) => {
+                    let answer = format!(
+                        "To \"{name}\": {done} of {count} files confirmed. File {} is not confirmed yet and may still \
+                         arrive. The other {rest} were not sent. Don't send files 1 to {} again; send only the rest, \
+                         if the user still wants them.",
+                        done + 1,
+                        done + 1,
+                    );
+                    let result = if done == 0 {
+                        NOT_CONFIRMED
+                    } else {
+                        "partly sent"
+                    };
+                    return (
+                        result,
+                        answer.replace("The other 0 were not sent. ", "").replace(
+                            &format!("The other {rest} were not sent"),
+                            &format!("{rest} were not sent"),
+                        ),
+                    );
+                }
                 Ok(Ack::Failed) => {
-                    "WhatsApp did not take it; the user can try again in FrigoChat".into()
+                    "WhatsApp did not take it; the user can try again in FrigoChat".to_string()
                 }
                 Ok(_) => continue,
                 Err(e) => format!("{e:#}"),
             };
             if done == 0 {
-                return not_sent(&failure);
+                let answer = format!("Not sent: {failure}. Nothing else was tried.");
+                return (NOT_SENT, answer);
             }
-            let (were, ones) = if done == 1 {
-                ("was", "one")
-            } else {
-                ("were", "ones")
-            };
             let answer = format!(
-                "Only {done} of {count} files {were} sent to \"{name}\": {failure}. Don't send the first {ones} again."
+                "To \"{name}\": {done} of {count} files sent. File {} failed: {failure}. The {rest} after it were not \
+                 sent. Don't send the first {done} again.",
+                done + 1
             );
             return ("partly sent", answer);
         }
@@ -194,7 +232,7 @@ impl Agent {
     }
 
     /// Sends the text, or the file with this number, and waits for WhatsApp.
-    async fn send_part(&self, draft: &Draft, number: usize) -> Result<Ack> {
+    async fn send_part(&self, draft: &Draft, number: usize, end: Instant) -> Result<Ack> {
         // The text and the reply go with the first file.
         let text = Some(draft.text.as_str()).filter(|t| number == 0 && !t.is_empty());
         let quoted = draft.quoted.clone().filter(|_| number == 0);
@@ -209,7 +247,7 @@ impl Agent {
         // It is on its way: not knowing more doesn't mean that it failed.
         let outcome = self
             .runtime
-            .outcome(&draft.chat, &sent.message.id, ANSWER_WITHIN);
+            .outcome(&draft.chat, &sent.message.id, end - Instant::now());
         Ok(outcome.await.unwrap_or(Ack::Pending))
     }
 
@@ -224,15 +262,23 @@ impl Agent {
         let chat = self.chat_of(chat)?;
         let draft = self.prepare(&chat, text, files, reply_to).await?;
         let (name, detail) = (show::name(&chat.name), about(&draft));
-        let (result, answer) = if self.desk.draft(draft).await? {
-            let answer = format!(
-                "Drafted for \"{name}\" in FrigoChat. It is not sent: the user checks it and sends it there."
-            );
-            ("drafted", answer)
-        } else {
-            let answer =
-                format!("The message box of \"{name}\" is not empty, so nothing was changed.");
-            ("box not empty", answer)
+        let (result, answer) = match self.desk.draft(draft).await? {
+            Drafted::Taken => (
+                "drafted",
+                format!(
+                    "Drafted for \"{name}\" in FrigoChat. It is not sent: the user checks it and sends it there."
+                ),
+            ),
+            Drafted::BoxInUse => (
+                "box not empty",
+                format!("The message box of \"{name}\" is not empty, so nothing was changed."),
+            ),
+            Drafted::UserInChat => (
+                "user in that chat",
+                format!(
+                    "The user is writing in the chat with \"{name}\" right now, so nothing was changed."
+                ),
+            ),
         };
         self.log("draft", Some(&chat.jid), detail, result);
         Ok(answer)

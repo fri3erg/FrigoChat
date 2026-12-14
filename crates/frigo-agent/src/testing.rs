@@ -11,27 +11,49 @@ use frigo_core::{db, sync};
 use frigo_runtime::Runtime;
 
 use crate::refs::Refs;
-use crate::{Agent, Desk, Draft};
+use std::time::Duration;
+
+use crate::{Agent, Desk, Draft, Drafted};
 
 pub const ANNA: &str = "391@s.whatsapp.net";
 
-#[derive(Default)]
 pub struct FakeDesk {
     pub drafts: Mutex<Vec<Draft>>,
     pub asked: Mutex<Vec<Draft>>,
     /// What it answers to both.
     pub refuses: std::sync::atomic::AtomicBool,
+    /// Never answers questions.
+    pub silent: std::sync::atomic::AtomicBool,
+    pub drafted: Mutex<Drafted>,
+}
+
+impl Default for FakeDesk {
+    fn default() -> Self {
+        Self {
+            drafts: Mutex::default(),
+            asked: Mutex::default(),
+            refuses: Default::default(),
+            silent: Default::default(),
+            drafted: Mutex::new(Drafted::Taken),
+        }
+    }
 }
 
 #[async_trait]
 impl Desk for FakeDesk {
-    async fn draft(&self, draft: Draft) -> Result<bool> {
+    async fn draft(&self, draft: Draft) -> Result<Drafted> {
         self.drafts.lock().unwrap().push(draft);
-        Ok(!self.refuses.load(std::sync::atomic::Ordering::SeqCst))
+        Ok(*self.drafted.lock().unwrap())
     }
-    async fn confirm(&self, ask: Draft) -> Result<bool> {
+    async fn confirm(&self, ask: Draft, within: Duration) -> Result<Option<bool>> {
         self.asked.lock().unwrap().push(ask);
-        Ok(!self.refuses.load(std::sync::atomic::Ordering::SeqCst))
+        if self.silent.load(std::sync::atomic::Ordering::SeqCst) {
+            tokio::time::sleep(within).await;
+            return Ok(None);
+        }
+        Ok(Some(
+            !self.refuses.load(std::sync::atomic::Ordering::SeqCst),
+        ))
     }
 }
 
