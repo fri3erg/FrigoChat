@@ -132,3 +132,15 @@ pin message, create poll, forward … maybe like rightclicking", and accepted th
 - [ ] Live, in the own chat only: copy, pin and unpin, a poll with a vote, delete for everybody of a test message.
   Forward one of those to the own chat. Nothing goes to anybody else.
 - [ ] Commit `docs: message actions verified`.
+
+### Task 5b: Tags (added by the user on 14 December 2026: "also tags")
+
+Taken as tagging people in a group (WhatsApp's mentions); the user can correct that.
+
+- Typing `@` in the message box of a group shows its members (from `groups().fetch_metadata`, kept for the session),
+  filtered by what follows; Enter, Tab or a click puts `@Name` in the box.
+- Sent as WhatsApp mentions: the text carries `@<number>` and `context_info.mentioned_jid` lists the people; the box
+  shows names, and the conversion happens when sending.
+- `WaClient::send_text` gains `mentions: &[Jid]`; `Runtime::send_text` takes them from the window.
+- [ ] Tests: `mentions_are_sent_with_the_message` (adapter: text and `mentioned_jid`), browser checks for the list.
+- [ ] Commit `feat: tag people in groups`.

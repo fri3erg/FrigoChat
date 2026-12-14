@@ -4,7 +4,9 @@
 
 <script lang="ts">
   import { react, resend, type MessageView } from './api'
+  import { actions, canDelete, canTake, copy, selectedIn } from './actions.svelte'
   import { hue } from './Avatar.svelte'
+  import type { Item } from './Menu.svelte'
   import MediaView from './MediaView.svelte'
   import RichText from './RichText.svelte'
   import { attempt, session, type ShowEmojis } from './session.svelte'
@@ -41,7 +43,27 @@
     onclicked()
   }
 
+  let bubble = $state<HTMLDivElement>()
   let choosing = $state(false)
+
+  function menu(e: MouseEvent) {
+    if ((e.target as Element).closest('a')) return
+    const selected = selectedIn(bubble!)
+    const items: Item[] = [
+      { label: 'Reply', act: onreply },
+      { label: 'React…', act: () => (choosing = true) },
+    ]
+    if (canTake(message)) {
+      items.push({ label: 'Copy', act: () => attempt('Could not copy', () => copy(message, selected)) })
+      if (actions.forward) items.push({ label: 'Forward…', act: () => actions.forward!(message) })
+    }
+    if (actions.pin && message.kind.type !== 'deleted' && message.status !== 'failed') {
+      items.push({ label: 'Pin…', act: () => actions.pin!(message, e) })
+    }
+    if (actions.remove && canDelete(message)) items.push({ label: 'Delete for everybody…', act: () => actions.remove!(message) })
+    actions.menu?.(e, items)
+  }
+
   /** Choosing the same one again takes it back. */
   function choose(emoji: string) {
     choosing = false
@@ -52,7 +74,7 @@
 <div class="row" class:mine={message.from_me}>
   <!-- With the keyboard, messages are picked with Ctrl+Space and the arrows. -->
   <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-  <div class="bubble" class:bare class:clicked onclick={click} class:selected class:reacted={reactions.length}>
+  <div class="bubble" bind:this={bubble} class:bare class:clicked onclick={click} oncontextmenu={menu} class:selected class:reacted={reactions.length}>
     {#if showName}<div class="name" style:--hue={hue(message.sender)}>{message.sender_name}</div>{/if}
     {#if message.quoted_id}
       <div class="quote">
@@ -101,6 +123,9 @@
         <svg viewBox="0 0 24 24" width="19" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
           <path d="M9 6 4 11l5 5M4 11h10c4 0 6 2.5 6 7" />
         </svg>
+      </button>
+      <button class="icon" title="More" aria-label="More for this message" aria-haspopup="menu" onclick={menu}>
+        <svg viewBox="0 0 24 24" width="19" fill="currentColor"><circle cx="5.5" cy="12" r="1.7" /><circle cx="12" cy="12" r="1.7" /><circle cx="18.5" cy="12" r="1.7" /></svg>
       </button>
       <button class="icon" title="React" aria-label="React" onclick={() => (choosing = true)}>
         <svg viewBox="0 0 24 24" width="19" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">

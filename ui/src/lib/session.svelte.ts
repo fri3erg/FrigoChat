@@ -2,12 +2,20 @@ import type { Jid } from './api'
 
 /** What any part of the window may need to know. */
 let timer: ReturnType<typeof setTimeout>
+let noteTimer: ReturnType<typeof setTimeout>
 
 export const session = $state({
   connected: false,
   me: null as Jid | null,
   /** A failed action, shown for a few seconds. */
   problem: null as string | null,
+  /** Something done, said for a moment. */
+  note: null as string | null,
+  tell(note: string) {
+    session.note = note
+    clearTimeout(noteTimer)
+    noteTimer = setTimeout(() => (session.note = null), 2000)
+  },
   complain(problem: string) {
     session.problem = problem
     clearTimeout(timer)
