@@ -103,7 +103,7 @@ async fn connecting_does_not_start_the_app() {
             .as_array()
             .unwrap()
             .len(),
-        9
+        10
     );
 }
 

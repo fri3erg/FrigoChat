@@ -72,7 +72,7 @@ pub fn newest(conn: &Connection, limit: u32) -> Result<Vec<Entry>> {
 pub fn sends_since(conn: &Connection, ts: i64, own: Option<&Jid>) -> Result<u32> {
     Ok(conn.query_row(
         "SELECT count(*) FROM agent_log
-         WHERE ts >= ?1 AND action IN ('send', 'forward') AND chat IS NOT ?2 AND result NOT IN (?3, ?4)",
+         WHERE ts >= ?1 AND action IN ('send', 'forward', 'poll') AND chat IS NOT ?2 AND result NOT IN (?3, ?4)",
         (ts, own.map(|o| &o.0), NOT_SENT, REFUSED),
         |r| r.get(0),
     )?)

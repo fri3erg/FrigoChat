@@ -64,6 +64,8 @@
     find_files: 'Looked for files',
     send: 'Send',
     draft: 'Draft',
+    forward: 'Forward to',
+    poll: 'Poll in',
     change_chat: 'Changed',
   }
   const said = (a: Activity) =>

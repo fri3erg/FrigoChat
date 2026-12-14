@@ -169,6 +169,15 @@ impl Agent {
                 args.end()?;
                 self.forward(&message, &chats).await
             }
+            "create_poll" => {
+                let chat: String = args.need("chat")?;
+                let question: String = args.need("question")?;
+                let options: Vec<String> = args.need("options")?;
+                let multiple: Option<bool> = args.take("multiple")?;
+                args.end()?;
+                self.poll(&chat, &question, &options, multiple.unwrap_or(false))
+                    .await
+            }
             "change_chat" => {
                 let chat: String = args.need("chat")?;
                 let mute: Option<String> = args.take("mute")?;
@@ -287,7 +296,8 @@ fn tools() -> Value {
         ),
         tool(
             "send",
-            "Sends text and files to a chat at once. Only when the user said to send.",
+            "Sends text and files to a chat at once. Only when the user said to send. In a group, @ and a member's \
+             phone number tags them.",
             written,
             &["chat"],
         ),
@@ -300,6 +310,17 @@ fn tools() -> Value {
                 "chats": { "type": "array", "items": chat, "minItems": 1, "maxItems": 5 },
             }),
             &["message", "chats"],
+        ),
+        tool(
+            "create_poll",
+            "Sends a poll: a question with 2 to 12 different options. Only when the user said to.",
+            json!({
+                "chat": chat,
+                "question": { "type": "string" },
+                "options": { "type": "array", "items": { "type": "string" }, "minItems": 2, "maxItems": 12 },
+                "multiple": { "type": "boolean", "description": "people may choose more than one option" },
+            }),
+            &["chat", "question", "options"],
         ),
         tool(
             "change_chat",
@@ -361,7 +382,7 @@ mod tests {
         assert_eq!(app.agent.answer(ready).await, None);
         let list = ask(&app, "tools/list", json!({})).await;
         let tools = list["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 9);
+        assert_eq!(tools.len(), 10);
         let reading = |t: &&Value| t["annotations"]["readOnlyHint"] == true;
         assert_eq!(tools.iter().filter(reading).count(), 5);
 

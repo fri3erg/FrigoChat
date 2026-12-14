@@ -352,6 +352,76 @@ impl Agent {
         Ok(lines.join("\n"))
     }
 
+    /// Sends a poll. Counts as one send.
+    pub async fn poll(
+        &self,
+        chat: &str,
+        question: &str,
+        options: &[String],
+        multiple: bool,
+    ) -> Result<String> {
+        let chat = self.chat_of(chat)?;
+        let others = self.runtime.own_address().as_ref() != Some(&chat.jid);
+        let detail = format!("poll, {} options", options.len());
+        let asked = self.settings()?.ask;
+        if asked {
+            let ask = Draft {
+                chat: chat.jid.clone(),
+                name: show::name(&chat.name),
+                text: format!(
+                    "Poll: {question}\n{}",
+                    options
+                        .iter()
+                        .map(|o| format!("• {o}"))
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                ),
+                files: Vec::new(),
+                quoted: None,
+            };
+            let answer = match self.desk.confirm(ask, ASK_WITHIN).await? {
+                Some(true) => None,
+                Some(false) => Some((REFUSED, "The user chose not to send it.")),
+                None => Some((
+                    NOT_SENT,
+                    "The user did not answer in time, so nothing was sent.",
+                )),
+            };
+            if let Some((result, answer)) = answer {
+                self.log("poll", Some(&chat.jid), detail, result);
+                return Ok(answer.into());
+            }
+        }
+        let mut last = self.last_send.lock().await;
+        if others {
+            self.check_limit()?;
+            if let Some(last) = *last {
+                tokio::time::sleep_until(last + PAUSE).await;
+            }
+        }
+        let now = self.settings()?;
+        ensure!(now.enabled, TURNED_OFF);
+        ensure!(
+            asked || !now.ask,
+            "The user now wants to be asked before each send. Try again."
+        );
+        let number = self.note("poll", Some(&chat.jid), detail, NOT_CONFIRMED)?;
+        if others {
+            *last = Some(Instant::now());
+        }
+        let sent = self
+            .runtime
+            .create_poll(&chat.jid, question, options, multiple)
+            .await;
+        // WhatsApp gives the poll its id only once it is sent: there is nothing to wait for.
+        let result = if sent.is_ok() { "sent" } else { NOT_SENT };
+        let _ = self
+            .runtime
+            .with_writer(|conn| agent_log::set_result(conn, number, result));
+        sent?;
+        Ok(format!("Poll sent to \"{}\".", show::name(&chat.name)))
+    }
+
     /// Puts text and files in the message box of a chat.
     pub async fn draft(
         &self,

@@ -478,3 +478,46 @@ async fn forwarding_to_no_chat_is_refused() {
     let error = app.agent.forward(&photo, &[]).await.unwrap_err();
     assert!(error.to_string().contains("1 to 5 chats"), "{error}");
 }
+
+#[tokio::test]
+async fn polls_are_sent_and_count_as_sends() {
+    let app = app();
+    let options = ["Pizza".to_string(), "Sushi".to_string()];
+    let answer = app
+        .agent
+        .poll(&app.chat(ANNA), "Dinner?", &options, false)
+        .await
+        .unwrap();
+    assert!(answer.contains("Anna"), "{answer}");
+    assert_eq!(sent(&app), ["poll Dinner?"]);
+    let counted = app
+        .agent
+        .runtime
+        .with_writer(|c| agent_log::sends_since(c, 0, Some(&Jid(ME.into()))))
+        .unwrap();
+    assert_eq!(counted, 1);
+}
+
+#[tokio::test]
+async fn polls_also_ask_first_when_the_user_wants() {
+    let app = app();
+    let ask = Settings {
+        enabled: true,
+        ask: true,
+    };
+    app.agent.set_settings(ask).unwrap();
+    app.desk.refuses.store(true, Ordering::SeqCst);
+    let options = ["Pizza".to_string(), "Sushi".to_string()];
+    let answer = app
+        .agent
+        .poll(&app.chat(ANNA), "Dinner?", &options, false)
+        .await
+        .unwrap();
+    assert_eq!(answer, "The user chose not to send it.");
+    let asked = app.desk.asked.lock().unwrap().clone();
+    assert!(
+        asked[0].text.contains("Dinner?") && asked[0].text.contains("Sushi"),
+        "{asked:?}"
+    );
+    assert!(sent(&app).is_empty());
+}
