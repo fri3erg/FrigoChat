@@ -1312,6 +1312,7 @@ dependencies = [
  "anyhow",
  "frigo-core",
  "rusqlite",
+ "serde",
  "tempfile",
  "tokio",
  "tracing",
