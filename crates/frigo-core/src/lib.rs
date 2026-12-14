@@ -8,6 +8,7 @@ pub mod model;
 pub mod placeholder;
 pub mod sync;
 pub mod toast;
+pub mod todos_page;
 pub mod wa;
 
 pub fn unix_now() -> i64 {

@@ -143,6 +143,34 @@ fn todo_line(t: &Todo) -> String {
 }
 
 impl Agent {
+    /// Rewrites `todos.html`. A failure is only logged: the list itself is saved.
+    pub fn write_page(&self) {
+        let written = self
+            .runtime
+            .with_writer(|conn| frigo_core::todos_page::write(conn, &self.todos_page));
+        if let Err(e) = written {
+            tracing::warn!("could not write todos.html: {e:#}");
+        }
+    }
+
+    pub fn todos(&self) -> Result<Vec<Todo>> {
+        self.runtime.with_writer(todos::listed)
+    }
+
+    /// The user ticks a to-do off, dismisses it, or opens it again.
+    pub fn set_todo_state(&self, id: i64, state: State) -> Result<()> {
+        ensure!(
+            state != State::ProbablyDone,
+            "only the check marks to-dos probably done"
+        );
+        self.runtime.with_writer(|conn| {
+            todos::get(conn, id)?.with_context(|| format!("no to-do t{id}"))?;
+            todos::set_state(conn, id, state, None, unix_now())
+        })?;
+        self.write_page();
+        Ok(())
+    }
+
     fn own_chat(&self) -> Result<Jid> {
         ensure!(self.settings()?.enabled, TURNED_OFF);
         self.runtime
@@ -407,6 +435,7 @@ impl Agent {
             }
         };
         *self.pending.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        self.write_page();
         let (u, p, d) = (
             changes.update.len(),
             changes.probably_done.len(),

@@ -299,3 +299,12 @@ fn at_most_50_messages_a_batch() {
     assert!(has(&rest, 50) && has(&rest, 59) && !has(&rest, 49));
     assert_eq!(batch(&rest), 2);
 }
+
+#[test]
+fn apply_writes_the_page() {
+    let app = TestApp::new(vec![mine("1", "buy milk", 60)]);
+    on(&app);
+    with_todo(&app, "buy milk");
+    let page = std::fs::read_to_string(app.dir.path().join("todos.html")).unwrap();
+    assert!(page.contains("Buy milk"), "{page}");
+}

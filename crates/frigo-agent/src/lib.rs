@@ -81,14 +81,22 @@ pub struct Agent {
     most_bytes: u64,
     /// The batch the check was shown last, and the place in the own chat it ends at.
     pending: std::sync::Mutex<Option<(u64, (i64, i64))>>,
+    todos_page: PathBuf,
     /// The token of the check that is running.
     check_token: std::sync::Mutex<Option<String>>,
 }
 
 impl Agent {
-    pub fn new(runtime: Arc<Runtime>, desk: Arc<dyn Desk>, folders: Vec<PathBuf>) -> Arc<Self> {
+    /// `todos_page` is where `todos.html` is written.
+    pub fn new(
+        runtime: Arc<Runtime>,
+        desk: Arc<dyn Desk>,
+        folders: Vec<PathBuf>,
+        todos_page: PathBuf,
+    ) -> Arc<Self> {
         Arc::new(Self {
             runtime,
+            todos_page,
             desk,
             folders,
             refs: Refs::default(),

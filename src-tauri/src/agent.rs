@@ -167,8 +167,14 @@ pub fn start(app: &AppHandle, runtime: Arc<Runtime>, outside: Sender<Outside>) {
         paths.document_dir(),
         paths.download_dir(),
     ];
+    // Asks Windows for the Documents folder, which the user may have moved.
+    let documents = paths.document_dir().or_else(|_| paths.app_data_dir());
     let folders: Vec<PathBuf> = folders.into_iter().flatten().collect();
-    let agent = Agent::new(runtime, window.clone(), folders);
+    let page = documents
+        .map(|d| d.join("todos.html"))
+        .unwrap_or_else(|_| "todos.html".into());
+    let agent = Agent::new(runtime, window.clone(), folders, page);
+    agent.write_page();
     app.manage(window);
     // Assistants added for an older place of the app are pointed to the copy.
     std::thread::spawn(|| match copy_for_assistants() {
@@ -194,7 +200,13 @@ pub fn forward() -> ! {
         .and_then(|tokio| {
             let (input, output) = (tokio::io::stdin(), tokio::io::stdout());
             let name = pipe::name()?;
-            tokio.block_on(pipe::forward(input, output, &name, start_app, std::env::var("FRIGO_TOKEN").ok()))
+            tokio.block_on(pipe::forward(
+                input,
+                output,
+                &name,
+                start_app,
+                std::env::var("FRIGO_TOKEN").ok(),
+            ))
         });
     // Not by returning: reading the input can't be interrupted.
     std::process::exit(i32::from(passed.is_err()));

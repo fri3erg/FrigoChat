@@ -79,7 +79,12 @@ impl TestApp {
         let (fake, desk) = (Arc::new(fake), Arc::new(FakeDesk::default()));
         let media = dir.path().join("media");
         let runtime = Runtime::new(fake.clone(), &dir.path().join("t.db"), media, |_| {}).unwrap();
-        let agent = Agent::new(runtime, desk.clone(), vec![dir.path().join("documents")]);
+        let agent = Agent::new(
+            runtime,
+            desk.clone(),
+            vec![dir.path().join("documents")],
+            dir.path().join("todos.html"),
+        );
         Self {
             agent,
             desk,
