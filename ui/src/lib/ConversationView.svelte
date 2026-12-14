@@ -3,6 +3,7 @@
   import { Virtualizer } from 'virtua/svelte'
   import type { Chat, MessageView } from './api'
   import ChatSearch from './ChatSearch.svelte'
+  import { getPinnedMessage } from './api'
   import Avatar from './Avatar.svelte'
   import type { Conversation } from './conversation.svelte'
   import MessageBubble from './MessageBubble.svelte'
@@ -56,6 +57,15 @@
   let height = $state(0)
 
   let search = $state<ChatSearch>()
+  /** The message pinned at the top, for everybody. */
+  let pinned = $state.raw<MessageView | null>(null)
+  export async function refreshPinned() {
+    pinned = await getPinnedMessage(chat.jid).catch(() => pinned)
+  }
+  $effect(() => {
+    chat.jid
+    refreshPinned()
+  })
   export function focusSearch() {
     search?.focus()
   }
@@ -125,6 +135,14 @@
       </svg>
     </button>
   </header>
+  {#if pinned}
+    <button class="pinned" title="Go to the pinned message" onclick={() => pinned && ongo(pinned)}>
+      <svg viewBox="0 0 24 24" width="16" fill="currentColor" aria-hidden="true">
+        <path d="M8 3h8v2l-1 1v5l3 3v2h-5v5l-1 2-1-2v-5H6v-2l3-3V6L8 5z" />
+      </svg>
+      <span class="clip">{pinned.display}</span>
+    </button>
+  {/if}
   {#if searching}
     <ChatSearch bind:this={search} chat={chat.jid} {ongo} onclose={() => onsearch(false)} />
   {/if}
@@ -189,6 +207,23 @@
     font: 13px/1.2 var(--name-font);
     color: var(--quiet);
     user-select: text;
+  }
+  .pinned {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex: none;
+    padding: 8px 24px;
+    border-bottom: 1px solid var(--shelf);
+    background: var(--door);
+    color: var(--quiet);
+    text-align: left;
+  }
+  .pinned:hover {
+    background: var(--hover);
+  }
+  .pinned span {
+    color: var(--ink);
   }
   .scroller {
     display: flex;

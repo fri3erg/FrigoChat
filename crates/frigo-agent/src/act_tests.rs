@@ -470,3 +470,11 @@ async fn forwarding_also_asks_first_when_the_user_wants() {
     );
     assert!(sent(&app).is_empty());
 }
+
+#[tokio::test]
+async fn forwarding_to_no_chat_is_refused() {
+    let app = app();
+    let photo = app.agent.refs.message(&Jid(ANNA.into()), "photo");
+    let error = app.agent.forward(&photo, &[]).await.unwrap_err();
+    assert!(error.to_string().contains("1 to 5 chats"), "{error}");
+}

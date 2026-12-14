@@ -180,6 +180,17 @@ pub async fn forward(
     answer(app.forward(&chat, &id, &to))
 }
 
+/// `secs`: 86400, 604800 or 2592000; nothing unpins it.
+#[tauri::command]
+pub async fn pin_message(app: App<'_>, chat: Jid, id: String, secs: Option<u32>) -> Answer<()> {
+    answer(app.pin_message(&chat, &id, secs).await)
+}
+
+#[tauri::command]
+pub async fn get_pinned_message(app: App<'_>, chat: Jid) -> Answer<Option<MessageView>> {
+    answer(app.pinned_message(&chat))
+}
+
 #[tauri::command]
 pub async fn delete_for_everyone(app: App<'_>, chat: Jid, id: String) -> Answer<()> {
     answer(app.delete_for_everyone(&chat, &id).await)

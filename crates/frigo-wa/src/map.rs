@@ -6,6 +6,8 @@ use whatsapp_rust::prelude::MessageExt;
 use whatsapp_rust::waproto::whatsapp as wa;
 
 /// Photos and videos to be seen once, on the phone: the sender doesn't want a copy kept anywhere.
+/// What WhatsApp itself offers first.
+const DEFAULT_PIN_SECS: u32 = 7 * 86_400;
 const VIEW_ONCE: &str = "view_once";
 
 /// Anything unknown becomes [`MessageKind::Unsupported`], so it still shows up in the chat.
@@ -183,12 +185,37 @@ fn context(msg: &wa::Message) -> Option<&wa::ContextInfo> {
 /// What a message does to an earlier one.
 #[derive(Debug, PartialEq)]
 pub enum Change {
-    Edit { id: String, text: String },
-    Delete { id: String },
+    Edit {
+        id: String,
+        text: String,
+    },
+    Delete {
+        id: String,
+    },
+    /// For everybody, for so many seconds; `None` unpins it.
+    Pin {
+        id: String,
+        secs: Option<u32>,
+    },
 }
 
 pub fn change(msg: &wa::Message) -> Option<Change> {
     use wa::message::protocol_message::Type;
+    if let Some(pin) = msg.get_base_message().pin_in_chat_message.as_option() {
+        use wa::message::pin_in_chat_message::Type as Pin;
+        let id = pin.key.as_option()?.id.clone()?;
+        let secs = (msg.message_context_info.as_option())
+            .and_then(|c| c.message_add_on_duration_in_secs)
+            .unwrap_or(DEFAULT_PIN_SECS);
+        return match pin.r#type? {
+            Pin::PIN_FOR_ALL => Some(Change::Pin {
+                id,
+                secs: Some(secs),
+            }),
+            Pin::UNPIN_FOR_ALL => Some(Change::Pin { id, secs: None }),
+            _ => None,
+        };
+    }
     let protocol = msg.get_base_message().protocol_message.as_option()?;
     let id = protocol.key.as_option()?.id.clone()?;
     match protocol.r#type? {

@@ -187,6 +187,10 @@ export const getEmojiRecents = () => invoke<string[]>('get_emoji_recents')
 export const emojiUsed = (emoji: string) => invoke<void>('emoji_used', { emoji })
 /** Sends a message on to up to 5 chats, marked as forwarded. */
 export const forward = (chat: Jid, id: string, to: Jid[]) => invoke<MessageView[]>('forward', { chat, id, to })
+/** Pins a message at the top of a chat for everybody: `secs` is 86400, 604800 or 2592000; null unpins it. */
+export const pinMessage = (chat: Jid, id: string, secs: number | null) => invoke<void>('pin_message', { chat, id, secs })
+/** The message pinned at the top of a chat, while it is. */
+export const getPinnedMessage = (chat: Jid) => invoke<MessageView | null>('get_pinned_message', { chat })
 /** Takes back one of the user's own messages, for everybody. */
 export const deleteForEveryone = (chat: Jid, id: string) => invoke<void>('delete_for_everyone', { chat, id })
 /** An empty emoji takes the reaction back. */

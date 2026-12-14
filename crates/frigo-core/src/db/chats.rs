@@ -12,6 +12,36 @@ pub fn list(conn: &Connection) -> Result<Vec<Chat>> {
     list_at(conn, unix_now())
 }
 
+/// The message pinned at the top of a chat, if its time hasn't run out.
+pub fn pinned_message(conn: &Connection, chat: &Jid, now: i64) -> Result<Option<String>> {
+    Ok(conn
+        .query_row(
+            "SELECT pinned_message FROM chats WHERE jid = ?1 AND pinned_until > ?2",
+            (&chat.0, now),
+            |r| r.get(0),
+        )
+        .optional()?
+        .flatten())
+}
+
+pub fn pin_message(conn: &Connection, chat: &Jid, id: &str, until: i64) -> Result<()> {
+    ensure(conn, chat)?;
+    conn.execute(
+        "UPDATE chats SET pinned_message = ?2, pinned_until = ?3 WHERE jid = ?1",
+        (&chat.0, id, until),
+    )?;
+    Ok(())
+}
+
+/// Takes it away only if it is the one pinned: another may have been pinned since.
+pub fn unpin_message(conn: &Connection, chat: &Jid, id: &str) -> Result<()> {
+    conn.execute(
+        "UPDATE chats SET pinned_message = NULL, pinned_until = 0 WHERE jid = ?1 AND pinned_message = ?2",
+        (&chat.0, id),
+    )?;
+    Ok(())
+}
+
 pub(crate) fn list_at(conn: &Connection, now: i64) -> Result<Vec<Chat>> {
     let mut chats = conn
         .prepare_cached(

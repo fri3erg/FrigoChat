@@ -80,6 +80,8 @@ async fn main() -> Result<()> {
             WaEvent::JoinedGroup(_) => "JoinedGroup".into(),
             WaEvent::Edited { .. } => "Edited".into(),
             WaEvent::Deleted { .. } => "Deleted".into(),
+            WaEvent::MessagePinned { .. } => "MessagePinned".into(),
+            WaEvent::MessageUnpinned { .. } => "MessageUnpinned".into(),
             WaEvent::Checkpoint(checkpoint) => {
                 checkpoint.reached();
                 "Checkpoint".into()

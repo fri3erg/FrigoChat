@@ -138,6 +138,10 @@ impl WaClient for FakeWaClient {
         self.record(to, format!("forwarded {id}")).await
     }
 
+    async fn pin_message(&self, chat: &Jid, id: &str, secs: Option<u32>) -> Result<()> {
+        self.record(chat, format!("pinned {id} {secs:?}")).await
+    }
+
     async fn delete_for_everyone(&self, chat: &Jid, id: &str) -> Result<()> {
         self.record(chat, format!("deleted {id}")).await
     }

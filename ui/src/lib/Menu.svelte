@@ -6,11 +6,13 @@
 </script>
 
 <script lang="ts">
+  import { tick } from 'svelte'
+
   let items = $state.raw<Item[]>([])
   let at = $state({ x: 0, y: 0 })
   let box = $state<HTMLDialogElement>()
-  let width = $state(0)
-  let height = $state(0)
+  /** Where it is drawn: moved inside the window once its size is known. */
+  let place = $state({ x: 0, y: 0 })
 
   /** Opens the menu where the mouse is, or below what was clicked. */
   export function show(e: MouseEvent, entries: Item[]) {
@@ -19,13 +21,24 @@
     const mouse = e.type === 'contextmenu' && e.button === 2
     at = mouse ? { x: e.clientX, y: e.clientY } : { x: left, y: bottom }
     items = entries
-    box?.showModal()
+    open()
   }
 
   /** Opens it again in the same place, for a choice within a choice. */
   export function next(entries: Item[]) {
     items = entries
+    open()
+  }
+
+  /** Opens it inside the window, once its entries give it its size. */
+  async function open() {
+    place = at
     box?.showModal()
+    await tick()
+    const size = box?.getBoundingClientRect()
+    if (!size) return
+    const inside = (from: number, length: number, room: number) => Math.max(8, Math.min(from, room - length - 8))
+    place = { x: inside(at.x, size.width, innerWidth), y: inside(at.y, size.height, innerHeight) }
   }
 
   function choose(item: Item) {
@@ -47,12 +60,10 @@
 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
 <dialog
   bind:this={box}
-  bind:offsetWidth={width}
-  bind:offsetHeight={height}
   class="menu"
   aria-label="Menu"
-  style:left="min({at.x}px, 100vw - {width + 8}px)"
-  style:top="min({at.y}px, 100vh - {height + 8}px)"
+  style:left="{place.x}px"
+  style:top="{place.y}px"
   onclick={(e) => e.target === box && box.close()}
   oncontextmenu={(e) => {
     e.preventDefault()

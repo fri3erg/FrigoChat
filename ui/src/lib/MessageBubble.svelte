@@ -58,7 +58,7 @@
       if (actions.forward) items.push({ label: 'Forward…', act: () => actions.forward!(message) })
     }
     if (actions.pin && message.kind.type !== 'deleted' && message.status !== 'failed') {
-      items.push({ label: 'Pin…', act: () => actions.pin!(message, e) })
+      items.push({ label: 'Pin or unpin…', act: () => actions.pin!(message, e) })
     }
     if (actions.remove && canDelete(message)) items.push({ label: 'Delete for everybody…', act: () => actions.remove!(message) })
     actions.menu?.(e, items)

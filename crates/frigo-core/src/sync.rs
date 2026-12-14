@@ -147,6 +147,14 @@ fn store(
             let changed = messages::delete(conn, &chat, &id, &by)?;
             content_changed(conn, changed, chat, id)?
         }
+        WaEvent::MessagePinned { chat, id, until } => {
+            chats::pin_message(conn, &chat, &id, until)?;
+            chat_changed(true, chat)
+        }
+        WaEvent::MessageUnpinned { chat, id } => {
+            chats::unpin_message(conn, &chat, &id)?;
+            chat_changed(true, chat)
+        }
         WaEvent::Checkpoint(_) => vec![],
         WaEvent::Ack { chat, id, status } => {
             let changed = messages::raise_status(conn, &chat, &id, status)?;
@@ -930,5 +938,33 @@ mod tests {
         assert!(db.chat(GROUP).left);
         db.apply(WaEvent::JoinedGroup(jid(GROUP)));
         assert!(!db.chat(GROUP).left);
+    }
+
+    #[test]
+    fn a_pin_shows_until_it_runs_out_or_is_taken_away() {
+        let db = Db::new();
+        db.apply(WaEvent::Message(msg("1", NOW)));
+        db.apply(WaEvent::Message(msg("2", NOW)));
+        let pin = |id: &str, until| WaEvent::MessagePinned {
+            chat: jid(ANNA),
+            id: id.into(),
+            until,
+        };
+        let pinned = |now| chats::pinned_message(&db.conn, &jid(ANNA), now).unwrap();
+        assert_eq!(
+            db.apply(pin("1", NOW + 100)),
+            [UiEvent::ChatsChanged(vec![jid(ANNA)])]
+        );
+        assert_eq!(pinned(NOW), Some("1".into()));
+        assert_eq!(pinned(NOW + 101), None, "run out");
+        db.apply(pin("2", NOW + 100));
+        let unpin = |id: &str| WaEvent::MessageUnpinned {
+            chat: jid(ANNA),
+            id: id.into(),
+        };
+        db.apply(unpin("1"));
+        assert_eq!(pinned(NOW), Some("2".into()), "another one stays");
+        db.apply(unpin("2"));
+        assert_eq!(pinned(NOW), None);
     }
 }

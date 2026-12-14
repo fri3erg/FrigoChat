@@ -253,6 +253,11 @@ impl Agent {
 
     /// Forwards a message to up to 5 chats. Counts as one send for each chat.
     pub async fn forward(&self, message: &str, chats: &[String]) -> Result<String> {
+        ensure!(
+            (1..=5).contains(&chats.len()),
+            "forward to 1 to 5 chats, not {}",
+            chats.len()
+        );
         let (chat, id) = self.message_of(message)?;
         let to = chats
             .iter()

@@ -1,7 +1,7 @@
 <script lang="ts">
   import { getCurrentWebview } from '@tauri-apps/api/webview'
   import { onMount } from 'svelte'
-  import { answerDesk, closeChat, deleteForEveryone, getMe, getMessage, getStatus, listChats, deskReady, onAgentAsk, onAgentAskExpired, onAgentDraft, onEvent, onOpenChat, openChat, type Chat, type Jid, type MessageView, type UiEvent, type Wanted } from './lib/api'
+  import { answerDesk, closeChat, deleteForEveryone, getPinnedMessage, pinMessage, getMe, getMessage, getStatus, listChats, deskReady, onAgentAsk, onAgentAskExpired, onAgentDraft, onEvent, onOpenChat, openChat, type Chat, type Jid, type MessageView, type UiEvent, type Wanted } from './lib/api'
   import { actions } from './lib/actions.svelte'
   import Menu from './lib/Menu.svelte'
   import Question from './lib/Question.svelte'
@@ -49,6 +49,20 @@
   let question = $state<Question>()
   let forwarding = $state<Forward>()
   actions.forward = (message) => forwarding?.show(message)
+  actions.pin = async (message, e) => {
+    const pinned = await getPinnedMessage(message.chat).catch(() => null)
+    const pin = (secs: number | null) => () =>
+      attempt('Could not change the pin', async () => {
+        await pinMessage(message.chat, message.id, secs)
+        await view?.refreshPinned()
+      })
+    if (pinned?.id === message.id) return messageMenu?.next([{ label: 'Unpin', act: pin(null) }])
+    messageMenu?.next([
+      { label: 'Pin for 24 hours', act: pin(86_400) },
+      { label: 'Pin for 7 days', act: pin(604_800) },
+      { label: 'Pin for 30 days', act: pin(2_592_000) },
+    ])
+  }
   actions.remove = (message) => {
     const shown = message.display.length > 80 ? `${message.display.slice(0, 79)}…` : message.display
     question?.ask({
@@ -101,6 +115,7 @@
     switch (event.type) {
       case 'chats_changed':
         refreshChats()
+        if (open && event.data.includes(open.chat)) view?.refreshPinned()
         // In a group it may also be the name of somebody who wrote there.
         if (open && (event.data.includes(open.chat) || chat?.is_group)) open.refresh()
         break

@@ -106,6 +106,7 @@ function change(jid: string, to: Partial<Chat>) {
   say({ type: 'chats_changed', data: [jid] })
 }
 
+const pinned: Record<string, string | null> = {}
 const assistant = { enabled: false, ask: false, code: 'not_added', desktop: 'not_added' }
 
 mockWindows('main')
@@ -150,6 +151,8 @@ mockIPC(
         const original = store[args.chat].find((m) => m.id === args.id)!
         return args.to.map((to: string) => sent(to, { kind: original.kind, text: original.text, display: original.display, media: original.media, forwarded: true }))
       }
+      case 'pin_message': pinned[args.chat] = args.secs ? args.id : null; say({ type: 'chats_changed', data: [args.chat] }); return
+      case 'get_pinned_message': return store[args.chat]?.find((m) => m.id === pinned[args.chat]) ?? null
       case 'delete_for_everyone': {
         const all = store[args.chat]
         const i = all.findIndex((m) => m.id === args.id)

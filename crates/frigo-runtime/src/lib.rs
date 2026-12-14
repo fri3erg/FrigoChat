@@ -30,6 +30,7 @@ const OWN_ADDRESS: &str = "own_address";
 const DELETE_WITHIN_SECS: i64 = 2 * 86_400 + 12 * 3_600;
 /// WhatsApp's own limit.
 const FORWARD_TO: usize = 5;
+const PIN_SECS: [u32; 3] = [86_400, 604_800, 2_592_000];
 const FORWARD_PAUSE: Duration = Duration::from_secs(1);
 const EVENTS_PER_TRANSACTION: usize = 200;
 const PARALLEL_DOWNLOADS: usize = 4;
@@ -661,6 +662,35 @@ impl Runtime {
             }
         });
         Ok(views)
+    }
+
+    /// Pins a message at the top of a chat for everybody: for 1, 7 or 30 days. `None` unpins it.
+    pub async fn pin_message(&self, chat: &Jid, id: &str, secs: Option<u32>) -> Result<()> {
+        ensure!(
+            secs.is_none_or(|s| PIN_SECS.contains(&s)),
+            "WhatsApp pins for 1, 7 or 30 days"
+        );
+        self.client.pin_message(chat, id, secs).await?;
+        self.apply(match secs {
+            Some(secs) => WaEvent::MessagePinned {
+                chat: chat.clone(),
+                id: id.into(),
+                until: unix_now() + i64::from(secs),
+            },
+            None => WaEvent::MessageUnpinned {
+                chat: chat.clone(),
+                id: id.into(),
+            },
+        })
+    }
+
+    /// The message pinned at the top of a chat, while it is.
+    pub fn pinned_message(&self, chat: &Jid) -> Result<Option<MessageView>> {
+        let id = chats::pinned_message(&lock(&self.reader), chat, unix_now())?;
+        match id {
+            Some(id) => self.message(chat, &id),
+            None => Ok(None),
+        }
     }
 
     /// Takes back one of the user's own messages, for everybody, while WhatsApp still allows it.
@@ -1607,5 +1637,34 @@ mod tests {
         assert!(error.to_string().contains("at most 5"));
         assert!(app.runtime.forward(&anna(), "1", &[]).is_err());
         assert!(app.runtime.forward(&anna(), "nothing", &six[..1]).is_err());
+    }
+
+    #[tokio::test]
+    async fn a_message_can_be_pinned_for_everyone() {
+        let app = App::new(incoming(vec![msg("1")]));
+        app.runtime.session().await;
+        app.runtime
+            .pin_message(&anna(), "1", Some(86_400))
+            .await
+            .unwrap();
+        assert_eq!(
+            app.runtime
+                .pinned_message(&anna())
+                .unwrap()
+                .unwrap()
+                .message
+                .id,
+            "1"
+        );
+        assert!(
+            app.runtime
+                .pin_message(&anna(), "1", Some(5))
+                .await
+                .is_err()
+        );
+        app.runtime.pin_message(&anna(), "1", None).await.unwrap();
+        assert!(app.runtime.pinned_message(&anna()).unwrap().is_none());
+        let recorded = app.fake.sent.lock().unwrap().clone();
+        assert_eq!(recorded.len(), 2);
     }
 }

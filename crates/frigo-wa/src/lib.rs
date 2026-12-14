@@ -36,7 +36,7 @@ use whatsapp_rust::wacore::stanza::groups::GroupNotificationAction;
 use whatsapp_rust::wacore::store::DevicePropsOverride;
 use whatsapp_rust::waproto::{protobuf::MessageField, whatsapp as proto};
 use whatsapp_rust::{
-    AppStateResyncMode, HookResult, InboundDurabilityHook, ProfilePictureLookup,
+    AppStateResyncMode, HookResult, InboundDurabilityHook, PinDuration, ProfilePictureLookup,
     ProfilePictureRequest, ProfilePictureTarget, ProfilePictureType, SendOptions, SendRequest,
     WAPatchName, message_range,
 };
@@ -432,6 +432,26 @@ impl WaClient for WhatsAppRust {
             }
         };
         self.send(to, new_id, message).await
+    }
+
+    async fn pin_message(&self, chat: &Jid, id: &str, secs: Option<u32>) -> Result<()> {
+        let source = self.source(chat, id)?;
+        let (raw_chat, raw_sender) = (source.raw_chat.parse()?, source.raw_sender.parse()?);
+        let target = MessageRef::new(
+            &raw_chat,
+            MessageId::new(id)?,
+            Some(&raw_sender),
+            source.from_me,
+        )?;
+        let client = self.client()?;
+        match secs {
+            None => client.unpin_message(&target).await?,
+            Some(86_400) => client.pin_message(&target, PinDuration::Hours24).await?,
+            Some(604_800) => client.pin_message(&target, PinDuration::Days7).await?,
+            Some(2_592_000) => client.pin_message(&target, PinDuration::Days30).await?,
+            Some(other) => bail!("WhatsApp pins for 1, 7 or 30 days, not {other} seconds"),
+        };
+        Ok(())
     }
 
     async fn delete_for_everyone(&self, chat: &Jid, id: &str) -> Result<()> {

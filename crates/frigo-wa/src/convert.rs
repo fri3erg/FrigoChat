@@ -176,6 +176,17 @@ impl Converter {
                 });
                 return out;
             }
+            Some(Change::Pin { id, secs }) => {
+                out.events.push(match secs {
+                    Some(secs) => WaEvent::MessagePinned {
+                        chat,
+                        id,
+                        until: info.timestamp.as_secs() + i64::from(secs),
+                    },
+                    None => WaEvent::MessageUnpinned { chat, id },
+                });
+                return out;
+            }
             Some(Change::Delete { id }) => {
                 out.events.push(WaEvent::Deleted {
                     chat,
@@ -1215,5 +1226,41 @@ mod tests {
             panic!()
         };
         assert!(message.forwarded);
+    }
+
+    #[test]
+    fn a_pin_acts_on_the_earlier_message() {
+        use wa::message::pin_in_chat_message::Type;
+        let pin = |kind, secs: Option<u32>| {
+            let mut m = wa::Message::default();
+            let p = m.pin_in_chat_message.get_or_insert_default();
+            p.r#type = Some(kind);
+            p.key.get_or_insert_default().id = Some("OLD".into());
+            m.message_context_info
+                .get_or_insert_default()
+                .message_add_on_duration_in_secs = secs;
+            Converter::default()
+                .message(&m, &info(PHONE, PHONE, None))
+                .events
+        };
+        let until = 1_700_000_000 + 86_400;
+        let pinned = WaEvent::MessagePinned {
+            chat: app(PHONE),
+            id: "OLD".into(),
+            until,
+        };
+        assert_eq!(pin(Type::PIN_FOR_ALL, Some(86_400)), [pinned]);
+        let week = 1_700_000_000 + 7 * 86_400;
+        let pinned = WaEvent::MessagePinned {
+            chat: app(PHONE),
+            id: "OLD".into(),
+            until: week,
+        };
+        assert_eq!(pin(Type::PIN_FOR_ALL, None), [pinned]);
+        let unpinned = WaEvent::MessageUnpinned {
+            chat: app(PHONE),
+            id: "OLD".into(),
+        };
+        assert_eq!(pin(Type::UNPIN_FOR_ALL, None), [unpinned]);
     }
 }
