@@ -102,7 +102,7 @@ impl WhatsAppRust {
         f(db.as_mut().expect("opened above"))
     }
 
-/// The members of a group, as WhatsApp addresses them; asked once per run.
+    /// The members of a group, as WhatsApp addresses them; asked once per run.
     async fn members(&self, group: &Jid) -> Result<Vec<(whatsapp_rust::Jid, Jid)>> {
         if let Some(known) = lock(&self.shared.members).get(group) {
             return Ok(known.clone());
@@ -284,10 +284,13 @@ impl WaClient for WhatsAppRust {
         // People written as @ and their number are told that they were tagged.
         let (text, tagged) = match chat.is_group() && text.contains('@') {
             // Without the members it goes as it is: an @ may be part of an email address.
-            true => tag(text, &self.members(chat).await.unwrap_or_else(|e| {
-                tracing::warn!("could not get the members of a group: {e:#}");
-                Vec::new()
-            })),
+            true => tag(
+                text,
+                &self.members(chat).await.unwrap_or_else(|e| {
+                    tracing::warn!("could not get the members of a group: {e:#}");
+                    Vec::new()
+                }),
+            ),
             false => (text.to_string(), Vec::new()),
         };
         if quoted.is_none() && tagged.is_empty() {
@@ -495,7 +498,12 @@ impl WaClient for WhatsAppRust {
     }
 
     async fn group_members(&self, group: &Jid) -> Result<Vec<Jid>> {
-        Ok(self.members(group).await?.into_iter().map(|(_, app)| app).collect())
+        Ok(self
+            .members(group)
+            .await?
+            .into_iter()
+            .map(|(_, app)| app)
+            .collect())
     }
 
     async fn create_poll(
@@ -1116,11 +1124,17 @@ fn tag(text: &str, members: &[(whatsapp_rust::Jid, Jid)]) -> (String, Vec<whatsa
     let mut tagged = Vec::new();
     let mut done = 0;
     while let Some(at) = text[done..].find('@').map(|a| a + done) {
-        let end = (text[at + 1..].find(|c: char| !c.is_ascii_digit())).map_or(text.len(), |e| at + 1 + e);
+        let end =
+            (text[at + 1..].find(|c: char| !c.is_ascii_digit())).map_or(text.len(), |e| at + 1 + e);
         let number = &text[at + 1..end];
         // Not part of an email address.
-        let free = !text[..at].chars().next_back().is_some_and(char::is_alphanumeric);
-        let member = members.iter().find(|(_, app)| app.0.split('@').next() == Some(number));
+        let free = !text[..at]
+            .chars()
+            .next_back()
+            .is_some_and(char::is_alphanumeric);
+        let member = members
+            .iter()
+            .find(|(_, app)| app.0.split('@').next() == Some(number));
         sent.push_str(&text[done..at]);
         match member {
             Some((raw, _)) if free && !number.is_empty() => {
@@ -1164,14 +1178,21 @@ mod tests {
 
     #[test]
     fn only_members_written_after_an_at_are_tagged() {
-        let member = |raw: &str, app: &str| (raw.parse::<whatsapp_rust::Jid>().unwrap(), Jid(app.into()));
+        let member =
+            |raw: &str, app: &str| (raw.parse::<whatsapp_rust::Jid>().unwrap(), Jid(app.into()));
         let members = [
             member("111@lid", "391@s.whatsapp.net"),
             member("222@s.whatsapp.net", "222@s.whatsapp.net"),
             member("333@lid", "333@lid"),
         ];
-        let (text, tagged) = tag("hi @391 and @222 @391, not 333 or @3911 or a@391.it @333", &members);
-        assert_eq!(text, "hi @111 and @222 @111, not 333 or @3911 or a@391.it @333");
+        let (text, tagged) = tag(
+            "hi @391 and @222 @391, not 333 or @3911 or a@391.it @333",
+            &members,
+        );
+        assert_eq!(
+            text,
+            "hi @111 and @222 @111, not 333 or @3911 or a@391.it @333"
+        );
         let tagged: Vec<String> = tagged.iter().map(ToString::to_string).collect();
         assert_eq!(tagged, ["111@lid", "222@s.whatsapp.net", "333@lid"]);
         assert_eq!(tag("no one", &members), ("no one".into(), vec![]));

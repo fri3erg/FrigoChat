@@ -39,6 +39,22 @@ function message(chat: string, sender: string, name: string, ago: number, more: 
 }
 const media = (mime: string, size: number, state: 'ready' | 'not_downloaded' | 'failed', local_path: string | null = null) => ({ mime, size, state, local_path })
 
+/** A quiet tone as a WAV file, to play in the demo. */
+function tone(secs: number) {
+  const rate = 8000
+  const samples = rate * secs
+  const bytes = new DataView(new ArrayBuffer(44 + samples))
+  const text = (at: number, word: string) => [...word].forEach((c, i) => bytes.setUint8(at + i, c.charCodeAt(0)))
+  text(0, 'RIFF'); bytes.setUint32(4, 36 + samples, true); text(8, 'WAVEfmt ')
+  bytes.setUint32(16, 16, true); bytes.setUint16(20, 1, true); bytes.setUint16(22, 1, true)
+  bytes.setUint32(24, rate, true); bytes.setUint32(28, rate, true); bytes.setUint16(32, 1, true); bytes.setUint16(34, 8, true)
+  text(36, 'data'); bytes.setUint32(40, samples, true)
+  for (let i = 0; i < samples; i++) bytes.setUint8(44 + i, 128 + Math.round(8 * Math.sin((i / rate) * 2 * Math.PI * 440)))
+  let binary = ''
+  new Uint8Array(bytes.buffer).forEach((b) => (binary += String.fromCharCode(b)))
+  return `data:audio/wav;base64,${btoa(binary)}`
+}
+
 const DAY = 86_400
 const store: Record<string, MessageView[]> = {
   [GROUP]: [
@@ -54,7 +70,9 @@ const store: Record<string, MessageView[]> = {
     message(GROUP, ME, 'Me', 5000, { text: 'I have a van', quoted_id: 'x', quoted: { from_me: false, sender_name: 'Ada', display: 'Who brings the fridge?' } }),
     message(GROUP, BRUNO, 'Bruno', 4500, { text: 'Ten, not nine', edited: true }),
     message(GROUP, BRUNO, 'Bruno', 4400, { kind: { type: 'deleted' }, display: '🚫 Deleted message' }),
-    message(GROUP, BRUNO, 'Bruno', 4000, { kind: { type: 'voice_note', secs: 12 }, display: '🎤 Voice note (0:12) — open on phone' }),
+    message(GROUP, BRUNO, 'Bruno', 4000, { kind: { type: 'voice_note', secs: 30 }, display: '🎤 Voice note (0:30)' }),
+    message(GROUP, BRUNO, 'Bruno', 3980, { kind: { type: 'voice_note', secs: 2 }, display: '🎤 Voice note (0:02)', media: media('audio/wav', 32_000, 'ready', tone(2)) }),
+    message(GROUP, ADA, 'Ada', 3960, { kind: { type: 'audio' }, display: '🎵 Audio', media: media('audio/mpeg', 900_000, 'not_downloaded') }),
     message(GROUP, BRUNO, 'Bruno', 3900, { kind: { type: 'document', file_name: 'Fridge manual, final version with corrections.pdf' }, media: media('application/pdf', 2_400_000, 'not_downloaded') }),
     message(GROUP, ADA, 'Ada', 3000, { kind: { type: 'video' }, display: '🎬 Video', media: media('video/mp4', 12_000_000, 'not_downloaded') }),
     message(GROUP, ADA, 'Ada', 2000, { kind: { type: 'sticker' }, display: '💟 Sticker', media: media('image/webp', 30_000, 'ready', picture(300, 300, '#f2b84b')) }),

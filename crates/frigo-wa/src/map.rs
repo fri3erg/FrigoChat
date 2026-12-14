@@ -92,14 +92,25 @@ pub fn media(msg: &wa::Message) -> Option<MediaRef> {
         let mime = s.mimetype.clone().unwrap_or_else(|| "image/webp".into());
         return Some(not_downloaded(mime, s.file_length));
     }
-    let (mime, size) = image(m)
+    let found = image(m)
         .map(|i| (&i.mimetype, i.file_length))
         .or_else(|| video(m).map(|v| (&v.mimetype, v.file_length)))
         .or_else(|| {
             m.document_message
                 .as_option()
                 .map(|d| (&d.mimetype, d.file_length))
-        })?;
+        });
+    let Some((mime, size)) = found else {
+        // Voice notes are Opus; other audio is usually MP3.
+        let audio = m.audio_message.as_option()?;
+        let guess = if audio.ptt == Some(true) {
+            "audio/ogg; codecs=opus"
+        } else {
+            "audio/mpeg"
+        };
+        let mime = audio.mimetype.clone().unwrap_or_else(|| guess.into());
+        return Some(not_downloaded(mime, audio.file_length));
+    };
     Some(not_downloaded(
         mime.clone()
             .unwrap_or_else(|| "application/octet-stream".into()),
@@ -130,6 +141,9 @@ pub fn downloadable(msg: &wa::Message) -> Option<&dyn Downloadable> {
     }
     if let Some(s) = sticker(m) {
         return Some(s);
+    }
+    if let Some(a) = m.audio_message.as_option() {
+        return Some(a);
     }
     m.document_message
         .as_option()
@@ -319,6 +333,25 @@ mod tests {
     fn voice_note_keeps_its_length_and_other_audio_does_not() {
         assert_eq!(to_kind(&audio(true)), MessageKind::VoiceNote { secs: 42 });
         assert_eq!(to_kind(&audio(false)), MessageKind::Audio);
+    }
+
+    #[test]
+    fn audio_can_be_downloaded() {
+        let mut voice = audio(true);
+        let a = voice.audio_message.get_or_insert_default();
+        a.mimetype = Some("audio/ogg; codecs=opus".into());
+        a.file_length = Some(5000);
+        let found = media(&voice).unwrap();
+        assert_eq!(
+            (found.mime.as_str(), found.size),
+            ("audio/ogg; codecs=opus", 5000)
+        );
+        assert!(downloadable(&voice).is_some());
+        assert_eq!(
+            media(&audio(false)).unwrap().mime,
+            "audio/mpeg",
+            "a guess when none is given"
+        );
     }
 
     #[test]

@@ -563,7 +563,7 @@ mod tests {
             ..msg("1", NOW)
         }));
         let (_, body) = notification(&events).unwrap();
-        assert_eq!(body, "🎤 Voice note (0:42) — open on phone");
+        assert_eq!(body, "🎤 Voice note (0:42)");
     }
 
     #[test]
@@ -736,10 +736,10 @@ mod tests {
 
         let page = crate::db::views::page(&db.conn, &jid(ANNA), None, 10).unwrap();
         assert_eq!(page[0].sender_name, "Anna");
-        assert_eq!(page[0].display, "🎵 Audio — open on phone");
+        assert_eq!(page[0].display, "🎵 Audio");
         let quoted = page[1].quoted.as_ref().unwrap();
         assert_eq!(quoted.sender_name, "Anna");
-        assert_eq!(quoted.display, "🎵 Audio — open on phone");
+        assert_eq!(quoted.display, "🎵 Audio");
         assert_eq!(page[2].quoted, None);
     }
 

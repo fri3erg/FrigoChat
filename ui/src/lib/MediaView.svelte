@@ -2,6 +2,7 @@
   import { convertFileSrc } from '@tauri-apps/api/core'
   import { onMount } from 'svelte'
   import { downloadMedia, openMedia, type MessageView } from './api'
+  import AudioPlayer from './AudioPlayer.svelte'
   import { attempt, session } from './session.svelte'
 
   interface Props {
@@ -43,7 +44,9 @@
   }
 </script>
 
-{#if kind.type === 'document'}
+{#if kind.type === 'voice_note' || kind.type === 'audio'}
+  <AudioPlayer {message} />
+{:else if kind.type === 'document'}
   <button
     class="file"
     disabled={media.state === 'downloading'}

@@ -1008,6 +1008,10 @@ fn media_path(dir: &Path, message: &Message) -> PathBuf {
                 "image/webp" => ".webp",
                 "image/gif" => ".gif",
                 "video/mp4" => ".mp4",
+                "audio/ogg" => ".ogg",
+                "audio/mpeg" => ".mp3",
+                "audio/mp4" => ".m4a",
+                "audio/aac" => ".aac",
                 _ => ".bin",
             });
         }
@@ -1371,6 +1375,22 @@ mod tests {
             ..msg("3EB0")
         };
         assert!(media_path(dir, &photo).ends_with("3EB0.jpg"));
+        for (mime, ending) in [
+            ("audio/ogg; codecs=opus", "3EB0.ogg"),
+            ("audio/mpeg", "3EB0.mp3"),
+            ("audio/mp4", "3EB0.m4a"),
+            ("audio/aac", "3EB0.aac"),
+        ] {
+            let audio = Message {
+                kind: MessageKind::Audio,
+                media: Some(MediaRef {
+                    mime: mime.into(),
+                    ..pdf("1", "").media.unwrap()
+                }),
+                ..msg("3EB0")
+            };
+            assert!(media_path(dir, &audio).ends_with(ending), "{mime}");
+        }
     }
 
     #[tokio::test]
@@ -1840,8 +1860,18 @@ mod tests {
             .unwrap();
         let group = Jid("7@g.us".into());
         let members = app.runtime.members(&group).await.unwrap();
-        let shown: Vec<(&str, &str)> = members.iter().map(|m| (m.name.as_str(), m.tag.as_str())).collect();
-        assert_eq!(shown, [("Anna", "391"), ("+392", "392")], "not the user, names first");
-        assert!(app.runtime.members(&anna()).await.is_err(), "only in groups");
+        let shown: Vec<(&str, &str)> = members
+            .iter()
+            .map(|m| (m.name.as_str(), m.tag.as_str()))
+            .collect();
+        assert_eq!(
+            shown,
+            [("Anna", "391"), ("+392", "392")],
+            "not the user, names first"
+        );
+        assert!(
+            app.runtime.members(&anna()).await.is_err(),
+            "only in groups"
+        );
     }
 }

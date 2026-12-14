@@ -30,7 +30,7 @@
   let { message, showName, selected, clicked, onclicked, onreply, onview, onemoji, onsize }: Props = $props()
 
   const kind = $derived(message.kind.type)
-  const hasMedia = $derived(!!message.media && ['image', 'video', 'sticker', 'document'].includes(kind))
+  const hasMedia = $derived(!!message.media && ['image', 'video', 'sticker', 'document', 'voice_note', 'audio'].includes(kind))
   const placeholder = $derived(!hasMedia && kind !== 'text' && kind !== 'poll')
   const hasText = $derived(kind !== 'sticker' && !!message.text?.trim())
   const bare = $derived(kind === 'sticker' && hasMedia)
@@ -40,7 +40,7 @@
 
   function click(e: MouseEvent) {
     // Not when it was for a link or a photo, or to select text.
-    if (e.detail !== 1 || (e.target as Element).closest('a, button, video') || getSelection()?.toString()) return
+    if (e.detail !== 1 || (e.target as Element).closest('a, button, video, input') || getSelection()?.toString()) return
     onclicked()
   }
 
@@ -92,7 +92,8 @@
     {#if kind === 'poll'}
       <PollView {message} />
     {:else if placeholder}
-      <span class="text placeholder">{message.display}</span>
+      <!-- Audio from before FrigoChat kept what it needs to download it. -->
+      <span class="text placeholder">{message.display}{kind === 'voice_note' || kind === 'audio' ? ' — open on phone' : ''}</span>
     {:else if hasText}
       <span class="text" class:large><RichText text={message.display} /></span>
     {/if}

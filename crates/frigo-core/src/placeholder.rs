@@ -16,13 +16,9 @@ pub fn display_text(kind: &MessageKind, text: Option<&str>) -> String {
         MessageKind::Sticker => "💟 Sticker".into(),
         MessageKind::Document { file_name } => caption_or(&format!("📄 {file_name}")),
         MessageKind::VoiceNote { secs } => {
-            format!(
-                "🎤 Voice note ({}:{:02}) — open on phone",
-                secs / 60,
-                secs % 60
-            )
+            format!("🎤 Voice note ({}:{:02})", secs / 60, secs % 60)
         }
-        MessageKind::Audio => "🎵 Audio — open on phone".into(),
+        MessageKind::Audio => "🎵 Audio".into(),
         MessageKind::Call { video, missed } => match (video, missed) {
             (false, true) => "📞 Missed voice call — check phone".into(),
             (true, true) => "📞 Missed video call — check phone".into(),
@@ -62,15 +58,9 @@ mod tests {
     #[test]
     fn content_the_app_cannot_open_gets_a_placeholder() {
         let cases = [
-            (
-                MessageKind::VoiceNote { secs: 42 },
-                "🎤 Voice note (0:42) — open on phone",
-            ),
-            (
-                MessageKind::VoiceNote { secs: 125 },
-                "🎤 Voice note (2:05) — open on phone",
-            ),
-            (MessageKind::Audio, "🎵 Audio — open on phone"),
+            (MessageKind::VoiceNote { secs: 42 }, "🎤 Voice note (0:42)"),
+            (MessageKind::VoiceNote { secs: 125 }, "🎤 Voice note (2:05)"),
+            (MessageKind::Audio, "🎵 Audio"),
             (call(false, true), "📞 Missed voice call — check phone"),
             (call(true, true), "📞 Missed video call — check phone"),
             (call(false, false), "📞 Voice call"),
