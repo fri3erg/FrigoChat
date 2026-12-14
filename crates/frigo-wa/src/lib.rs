@@ -417,6 +417,23 @@ impl WaClient for WhatsAppRust {
         Ok(())
     }
 
+    async fn forward(&self, chat: &Jid, id: &str, to: &Jid, new_id: &str) -> Result<()> {
+        let source = self.source(chat, id)?;
+        let message = match &source.payload {
+            // A file goes from WhatsApp's copy: nothing is downloaded or uploaded.
+            Some(payload) => {
+                whatsapp_rust::waproto::codec::message_decode(payload)?.prepare_for_forward()
+            }
+            None => {
+                let text = self.with_db(|db| sources::shown_text(db, chat, id))?;
+                let mut message = proto::Message::default();
+                message.conversation = Some(text);
+                message.prepare_for_forward()
+            }
+        };
+        self.send(to, new_id, message).await
+    }
+
     async fn delete_for_everyone(&self, chat: &Jid, id: &str) -> Result<()> {
         let source = self.source(chat, id)?;
         let (raw_chat, raw_sender) = (source.raw_chat.parse()?, source.raw_sender.parse()?);

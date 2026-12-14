@@ -163,6 +163,12 @@ impl Agent {
                     self.draft(&chat, text, &files, reply_to.as_deref()).await
                 }
             }
+            "forward" => {
+                let message: String = args.need("message")?;
+                let chats: Vec<String> = args.need("chats")?;
+                args.end()?;
+                self.forward(&message, &chats).await
+            }
             "change_chat" => {
                 let chat: String = args.need("chat")?;
                 let mute: Option<String> = args.take("mute")?;
@@ -286,6 +292,16 @@ fn tools() -> Value {
             &["chat"],
         ),
         tool(
+            "forward",
+            "Forwards a message, with its file, to up to 5 chats at once, marked as forwarded. Only when the user \
+             said to.",
+            json!({
+                "message": message("the one to forward"),
+                "chats": { "type": "array", "items": chat, "minItems": 1, "maxItems": 5 },
+            }),
+            &["message", "chats"],
+        ),
+        tool(
             "change_chat",
             "Mutes, pins or archives a chat, or the opposite. Also changes it on the user's phone.",
             json!({
@@ -345,7 +361,7 @@ mod tests {
         assert_eq!(app.agent.answer(ready).await, None);
         let list = ask(&app, "tools/list", json!({})).await;
         let tools = list["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 8);
+        assert_eq!(tools.len(), 9);
         let reading = |t: &&Value| t["annotations"]["readOnlyHint"] == true;
         assert_eq!(tools.iter().filter(reading).count(), 5);
 

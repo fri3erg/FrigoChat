@@ -105,6 +105,9 @@ pub struct Message {
     /// The sender changed the text later.
     #[serde(default)]
     pub edited: bool,
+    /// Passed on from another chat.
+    #[serde(default)]
+    pub forwarded: bool,
 }
 
 /// `type_name` of a message that could not be decrypted. The readable one may follow under the same id.

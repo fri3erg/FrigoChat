@@ -76,6 +76,7 @@
   <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
   <div class="bubble" bind:this={bubble} class:bare class:clicked onclick={click} oncontextmenu={menu} class:selected class:reacted={reactions.length}>
     {#if showName}<div class="name" style:--hue={hue(message.sender)}>{message.sender_name}</div>{/if}
+    {#if message.forwarded}<div class="forwarded">↪ Forwarded</div>{/if}
     {#if message.quoted_id}
       <div class="quote">
         {#if message.quoted}
@@ -176,6 +177,11 @@
   .name {
     font: 600 14px/1.4 var(--name-font);
     color: light-dark(hsl(var(--hue) 70% 30%), hsl(var(--hue) 65% 74%));
+  }
+  .forwarded {
+    font-size: 12.5px;
+    font-style: italic;
+    color: var(--quiet);
   }
   .quote {
     display: flex;

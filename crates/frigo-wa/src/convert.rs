@@ -550,6 +550,7 @@ fn missed(id: &str, call: Ringing) -> WaEvent {
         status: Ack::Delivered,
         reactions: Vec::new(),
         edited: false,
+        forwarded: false,
     })
 }
 
@@ -677,6 +678,7 @@ fn build(
         status,
         reactions: Vec::new(),
         edited: false,
+        forwarded: map::forwarded(msg),
     }
 }
 
@@ -1200,5 +1202,18 @@ mod tests {
             panic!()
         };
         assert_eq!((m.chat, m.sender), (app(PHONE), app(PHONE)));
+    }
+
+    #[test]
+    fn forwarded_messages_are_marked() {
+        let mut m = wa::Message::default();
+        let text = m.extended_text_message.get_or_insert_default();
+        text.text = Some("hi".into());
+        text.context_info.get_or_insert_default().is_forwarded = Some(true);
+        let out = Converter::default().message(&m, &info(PHONE, PHONE, None));
+        let Some(WaEvent::Message(message)) = out.events.last() else {
+            panic!()
+        };
+        assert!(message.forwarded);
     }
 }

@@ -56,6 +56,8 @@ export interface Message {
   reactions: [Jid, string][]
   /** The sender changed the text later. */
   edited: boolean
+  /** Passed on from another chat. */
+  forwarded: boolean
 }
 
 export interface MessageView extends Message {
@@ -183,6 +185,8 @@ export const sendSticker = (chat: Jid, hash: string, quoted: string | null) =>
 /** The emojis picked last, newest first. */
 export const getEmojiRecents = () => invoke<string[]>('get_emoji_recents')
 export const emojiUsed = (emoji: string) => invoke<void>('emoji_used', { emoji })
+/** Sends a message on to up to 5 chats, marked as forwarded. */
+export const forward = (chat: Jid, id: string, to: Jid[]) => invoke<MessageView[]>('forward', { chat, id, to })
 /** Takes back one of the user's own messages, for everybody. */
 export const deleteForEveryone = (chat: Jid, id: string) => invoke<void>('delete_for_everyone', { chat, id })
 /** An empty emoji takes the reaction back. */

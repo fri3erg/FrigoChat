@@ -32,6 +32,7 @@ function message(chat: string, sender: string, name: string, ago: number, more: 
     status: 'read',
     reactions: [],
     edited: false,
+    forwarded: false,
     ...more,
   }
 }
@@ -145,6 +146,10 @@ mockIPC(
         { ts: now - 200, action: 'read_chat', name: 'Moving day', detail: '30 messages', result: 'ok' },
         { ts: now - 90_000, action: 'find_chats', name: null, detail: '3 chats', result: 'ok' },
       ]
+      case 'forward': {
+        const original = store[args.chat].find((m) => m.id === args.id)!
+        return args.to.map((to: string) => sent(to, { kind: original.kind, text: original.text, display: original.display, media: original.media, forwarded: true }))
+      }
       case 'delete_for_everyone': {
         const all = store[args.chat]
         const i = all.findIndex((m) => m.id === args.id)

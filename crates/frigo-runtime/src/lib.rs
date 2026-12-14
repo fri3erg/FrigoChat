@@ -28,6 +28,9 @@ const OWN_CHAT: &str = "Me (notes to self)";
 const OWN_ADDRESS: &str = "own_address";
 /// How long WhatsApp lets a message be deleted for everybody.
 const DELETE_WITHIN_SECS: i64 = 2 * 86_400 + 12 * 3_600;
+/// WhatsApp's own limit.
+const FORWARD_TO: usize = 5;
+const FORWARD_PAUSE: Duration = Duration::from_secs(1);
 const EVENTS_PER_TRANSACTION: usize = 200;
 const PARALLEL_DOWNLOADS: usize = 4;
 /// Pictures change rarely, and WhatsApp says when those of contacts do.
@@ -569,6 +572,7 @@ impl Runtime {
             status: Ack::Pending,
             reactions: Vec::new(),
             edited: false,
+            forwarded: false,
         })
     }
 
@@ -619,6 +623,44 @@ impl Runtime {
         if let Err(e) = stored {
             tracing::error!("could not update a sent message: {e:#}");
         }
+    }
+
+    /// Sends a message on to other chats, one after the other. Returns the new messages at once; their status
+    /// changes when WhatsApp has them.
+    pub fn forward(self: &Arc<Self>, chat: &Jid, id: &str, to: &[Jid]) -> Result<Vec<MessageView>> {
+        ensure!(!to.is_empty(), "choose a chat to forward it to");
+        ensure!(
+            to.len() <= FORWARD_TO,
+            "at most {FORWARD_TO} chats at a time"
+        );
+        let original = messages::get(&lock(&self.reader), chat, id)?.context("no such message")?;
+        let mut copies = Vec::new();
+        for to in to {
+            let mut copy = self.draft(to, original.kind.clone())?;
+            copy.text = original.text.clone();
+            copy.forwarded = true;
+            // From WhatsApp's copy, so shown once it is fetched like any other.
+            copy.media = original.media.clone().map(|media| MediaRef {
+                local_path: None,
+                state: MediaState::NotDownloaded,
+                ..media
+            });
+            copies.push(copy);
+        }
+        let views = (copies.iter().cloned())
+            .map(|copy| self.queue(copy))
+            .collect::<Result<Vec<_>>>()?;
+        let (this, chat, id) = (self.clone(), chat.clone(), id.to_string());
+        tokio::spawn(async move {
+            for (i, copy) in copies.iter().enumerate() {
+                if i > 0 {
+                    tokio::time::sleep(FORWARD_PAUSE).await;
+                }
+                let sent = this.client.forward(&chat, &id, &copy.chat, &copy.id).await;
+                this.finish_send(copy, sent);
+            }
+        });
+        Ok(views)
     }
 
     /// Takes back one of the user's own messages, for everybody, while WhatsApp still allows it.
@@ -969,6 +1011,7 @@ mod tests {
             status: Ack::Delivered,
             reactions: vec![],
             edited: false,
+            forwarded: false,
         }
     }
 
@@ -1523,5 +1566,46 @@ mod tests {
         assert_eq!(app.message("new").kind, MessageKind::Deleted);
         let recorded = app.fake.sent.lock().unwrap().clone();
         assert_eq!(recorded, [(anna(), "deleted new".to_string())]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn forwarding_copies_the_message_to_each_chat() {
+        let mut photo = pdf("photo", "a.jpg");
+        (photo.kind, photo.text) = (MessageKind::Image, Some("look".into()));
+        let mut app = App::new(incoming(vec![msg("1"), photo]));
+        app.runtime.session().await;
+        let (bea, group) = (Jid("392@s.whatsapp.net".into()), Jid("7@g.us".into()));
+        let views = app
+            .runtime
+            .forward(&anna(), "photo", &[bea.clone(), group.clone()]);
+        let views = views.unwrap();
+        assert_eq!(views.len(), 2);
+        let copy = &views[1].message;
+        assert_eq!(
+            (&copy.chat, &copy.kind, copy.text.as_deref()),
+            (&group, &MessageKind::Image, Some("look"))
+        );
+        assert!(copy.forwarded && copy.from_me);
+        assert!(
+            copy.media.as_ref().is_some_and(|m| m.local_path.is_none()),
+            "not downloaded for it"
+        );
+        app.until_updated(&copy.id).await;
+        let sent = app.fake.sent.lock().unwrap().clone();
+        let expected = |to: &Jid| (to.clone(), "forwarded photo".to_string());
+        assert_eq!(sent, [expected(&bea), expected(&group)]);
+    }
+
+    #[tokio::test]
+    async fn at_most_five_chats() {
+        let app = App::new(incoming(vec![msg("1")]));
+        app.runtime.session().await;
+        let six: Vec<Jid> = (0..6)
+            .map(|i| Jid(format!("39{i}@s.whatsapp.net")))
+            .collect();
+        let error = app.runtime.forward(&anna(), "1", &six).unwrap_err();
+        assert!(error.to_string().contains("at most 5"));
+        assert!(app.runtime.forward(&anna(), "1", &[]).is_err());
+        assert!(app.runtime.forward(&anna(), "nothing", &six[..1]).is_err());
     }
 }

@@ -158,6 +158,15 @@ fn has_expired(path: &str, now: i64) -> bool {
 
 /// Id of the message this one replies to.
 pub fn quoted_id(msg: &wa::Message) -> Option<String> {
+    context(msg)?.stanza_id.clone()
+}
+
+/// Whether it was passed on from another chat.
+pub fn forwarded(msg: &wa::Message) -> bool {
+    context(msg).is_some_and(|c| c.is_forwarded == Some(true))
+}
+
+fn context(msg: &wa::Message) -> Option<&wa::ContextInfo> {
     let m = msg.get_base_message();
     let context = m
         .extended_text_message
@@ -168,7 +177,7 @@ pub fn quoted_id(msg: &wa::Message) -> Option<String> {
         .or_else(|| m.document_message.as_option().map(|d| &d.context_info))
         .or_else(|| m.audio_message.as_option().map(|a| &a.context_info))
         .or_else(|| m.sticker_message.as_option().map(|s| &s.context_info))?;
-    context.as_option()?.stanza_id.clone()
+    context.as_option()
 }
 
 /// What a message does to an earlier one.

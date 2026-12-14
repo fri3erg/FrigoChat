@@ -431,3 +431,22 @@ async fn a_send_that_waits_too_long_for_its_turn_is_not_made() {
     assert!(answer.starts_with("Not sent: another send"), "{answer}");
     assert!(sent(&app).is_empty());
 }
+
+#[tokio::test]
+async fn the_assistant_can_forward_and_it_counts() {
+    let app = app();
+    let photo = app.agent.refs.message(&Jid(ANNA.into()), "photo");
+    let chats = [app.chat(ME), app.chat(ANNA)];
+    let answer = app.agent.forward(&photo, &chats).await.unwrap();
+    assert_eq!(answer.lines().count(), 2, "{answer}");
+    assert!(answer.contains("forwarded"), "{answer}");
+    let sent = sent(&app);
+    assert_eq!(sent, ["forwarded photo", "forwarded photo"]);
+    let own = Some(&Jid(ME.into()));
+    let counted = app
+        .agent
+        .runtime
+        .with_writer(|c| agent_log::sends_since(c, 0, own))
+        .unwrap();
+    assert_eq!(counted, 1, "the own chat is free");
+}

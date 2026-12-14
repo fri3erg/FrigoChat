@@ -134,6 +134,10 @@ impl WaClient for FakeWaClient {
         Ok(())
     }
 
+    async fn forward(&self, _chat: &Jid, id: &str, to: &Jid, _new_id: &str) -> Result<()> {
+        self.record(to, format!("forwarded {id}")).await
+    }
+
     async fn delete_for_everyone(&self, chat: &Jid, id: &str) -> Result<()> {
         self.record(chat, format!("deleted {id}")).await
     }
@@ -224,6 +228,7 @@ mod tests {
             status: Ack::Delivered,
             reactions: vec![],
             edited: false,
+            forwarded: false,
         };
         let mut fake = FakeWaClient::new(vec![]);
 

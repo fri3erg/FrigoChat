@@ -7,7 +7,7 @@ use serde::Deserialize;
 use crate::model::{Ack, Jid, MediaRef, MediaState, Message, MessageKind, UNDECRYPTABLE};
 
 const COLUMNS: &str = "id, chat, sender, from_me, ts, kind, text, quoted_id, \
-                       media_mime, media_size, media_path, media_state, status, edited";
+                       media_mime, media_size, media_path, media_state, status, edited, forwarded";
 
 #[derive(Debug, PartialEq)]
 pub enum Stored {
@@ -45,7 +45,7 @@ fn write(conn: &Connection, msg: &Message) -> Result<()> {
     let media = msg.media.as_ref();
     conn.prepare_cached(&format!(
         "INSERT INTO messages ({COLUMNS})
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
          ON CONFLICT (chat, id) DO UPDATE SET
              sender = excluded.sender, kind = excluded.kind, text = excluded.text,
              quoted_id = excluded.quoted_id, media_mime = excluded.media_mime,
@@ -67,6 +67,7 @@ fn write(conn: &Connection, msg: &Message) -> Result<()> {
         media.map(|m| state_name(m.state)),
         msg.status as i64,
         msg.edited,
+        msg.forwarded,
     ])?;
     Ok(())
 }
@@ -296,6 +297,7 @@ fn read(r: &Row) -> Result<Message> {
         status: parse_status(r.get("status")?)?,
         reactions: Vec::new(),
         edited: r.get("edited")?,
+        forwarded: r.get("forwarded")?,
     })
 }
 

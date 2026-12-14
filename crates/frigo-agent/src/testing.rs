@@ -125,6 +125,7 @@ pub fn text(id: &str, chat: &str, text: &str, ts: i64) -> Message {
         status: Ack::Delivered,
         reactions: vec![],
         edited: false,
+        forwarded: false,
     }
 }
 

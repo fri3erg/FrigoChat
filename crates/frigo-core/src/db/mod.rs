@@ -24,6 +24,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("v5_search.sql"),
     include_str!("v6_edits.sql"),
     include_str!("v7_agent.sql"),
+    include_str!("v8_actions.sql"),
 ];
 
 /// Opens the database, creating or upgrading the schema as needed.

@@ -155,6 +155,8 @@ pub trait WaClient: Send + Sync {
     async fn download_sticker(&self, hash: &str, dest: &Path) -> Result<()>;
     async fn download_media(&self, msg: &Message, dest: &Path) -> Result<()>;
     async fn mark_read(&self, chat: &Jid, ids: &[String]) -> Result<()>;
+    /// Sends a message of `chat` on to `to`, as WhatsApp's forwarding does, with the id `new_id`.
+    async fn forward(&self, chat: &Jid, id: &str, to: &Jid, new_id: &str) -> Result<()>;
     /// Takes back one of the user's own messages, for everybody in the chat.
     async fn delete_for_everyone(&self, chat: &Jid, id: &str) -> Result<()>;
     /// An empty `emoji` removes the reaction.

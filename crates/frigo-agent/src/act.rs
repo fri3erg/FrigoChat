@@ -251,6 +251,63 @@ impl Agent {
         Ok(outcome.await.unwrap_or(Ack::Pending))
     }
 
+    /// Forwards a message to up to 5 chats. Counts as one send for each chat.
+    pub async fn forward(&self, message: &str, chats: &[String]) -> Result<String> {
+        let (chat, id) = self.message_of(message)?;
+        let to = chats
+            .iter()
+            .map(|c| self.chat_of(c))
+            .collect::<Result<Vec<_>>>()?;
+        let own = self.runtime.own_address();
+        let others = to.iter().filter(|c| Some(&c.jid) != own.as_ref()).count();
+        let mut last = self.last_send.lock().await;
+        for _ in 0..others {
+            self.check_limit()?;
+        }
+        let sends = self
+            .runtime
+            .with_writer(|conn| agent_log::sends_since(conn, unix_now() - 86_400, own.as_ref()))?;
+        ensure!(
+            sends as usize + others <= SENDS_A_DAY as usize,
+            "Limit reached: {SENDS_A_DAY} sends to other people in a day. Forward fewer, or ask the user."
+        );
+        ensure!(self.settings()?.enabled, TURNED_OFF);
+        let mut numbers = Vec::new();
+        for target in &to {
+            numbers.push(self.note(
+                "forward",
+                Some(&target.jid),
+                "1 message".into(),
+                NOT_CONFIRMED,
+            )?);
+        }
+        let jids: Vec<Jid> = to.iter().map(|c| c.jid.clone()).collect();
+        let views = self.runtime.forward(&chat, &id, &jids)?;
+        if others > 0 {
+            *last = Some(Instant::now());
+        }
+        drop(last);
+        let end = Instant::now() + CALL_WITHIN;
+        let mut lines = Vec::new();
+        for ((view, target), number) in views.iter().zip(&to).zip(numbers) {
+            let within = end.saturating_duration_since(Instant::now());
+            let status = self
+                .runtime
+                .outcome(&target.jid, &view.message.id, within)
+                .await;
+            let (result, said) = match status.unwrap_or(Ack::Pending) {
+                Ack::Pending => (NOT_CONFIRMED, "not confirmed yet: don't forward it again"),
+                Ack::Failed => (NOT_SENT, "not sent"),
+                _ => ("sent", "forwarded"),
+            };
+            let _ = self
+                .runtime
+                .with_writer(|conn| agent_log::set_result(conn, number, result));
+            lines.push(format!("\"{}\": {said}", show::name(&target.name)));
+        }
+        Ok(lines.join("\n"))
+    }
+
     /// Puts text and files in the message box of a chat.
     pub async fn draft(
         &self,

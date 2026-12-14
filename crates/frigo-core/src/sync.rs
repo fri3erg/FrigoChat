@@ -303,6 +303,7 @@ mod tests {
             status: Ack::Delivered,
             reactions: vec![],
             edited: false,
+            forwarded: false,
         }
     }
 

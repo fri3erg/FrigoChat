@@ -171,6 +171,16 @@ pub async fn paste_image(request: Request<'_>) -> Answer<String> {
 }
 
 #[tauri::command]
+pub async fn forward(
+    app: App<'_>,
+    chat: Jid,
+    id: String,
+    to: Vec<Jid>,
+) -> Answer<Vec<MessageView>> {
+    answer(app.forward(&chat, &id, &to))
+}
+
+#[tauri::command]
 pub async fn delete_for_everyone(app: App<'_>, chat: Jid, id: String) -> Answer<()> {
     answer(app.delete_for_everyone(&chat, &id).await)
 }

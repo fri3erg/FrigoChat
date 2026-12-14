@@ -5,6 +5,7 @@
   import { actions } from './lib/actions.svelte'
   import Menu from './lib/Menu.svelte'
   import Question from './lib/Question.svelte'
+  import Forward from './lib/Forward.svelte'
   import AskToSend from './lib/AskToSend.svelte'
   import ChatList from './lib/ChatList.svelte'
   import Composer, { attached, busy, type Draft } from './lib/Composer.svelte'
@@ -46,6 +47,8 @@
   let messageMenu = $state<Menu>()
   actions.menu = (e, items) => messageMenu?.show(e, items)
   let question = $state<Question>()
+  let forwarding = $state<Forward>()
+  actions.forward = (message) => forwarding?.show(message)
   actions.remove = (message) => {
     const shown = message.display.length > 80 ? `${message.display.slice(0, 79)}…` : message.display
     question?.ask({
@@ -352,6 +355,7 @@
 <AskToSend bind:this={asking} />
 <Menu bind:this={messageMenu} />
 <Question bind:this={question} />
+<Forward bind:this={forwarding} {chats} />
 
 {#if photo}
   <div class="photo" role="dialog" aria-label="Photo">
