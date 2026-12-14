@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { addToClaude, getActivity, getAssistant, getLinks, setAssistant, type Activity, type Assistant, type Links } from './api'
+  import { addToClaude, getActivity, getAssistant, getLinks, setAssistant, type Activity, type Assistant, type Every, type Links } from './api'
   import { attempt } from './session.svelte'
   import { listTime } from './time'
 
@@ -33,9 +33,9 @@
 
   async function set(change: Partial<Assistant>) {
     if (!now || saving) return
-    const { enabled, ask } = { ...now, ...change }
+    const { enabled, ask, check } = { ...now, ...change }
     saving = true
-    await attempt('Could not change the settings', () => setAssistant(enabled, ask))
+    await attempt('Could not change the settings', () => setAssistant(enabled, ask, check))
     await refresh()
     saving = false
   }
@@ -67,6 +67,10 @@
     forward: 'Forward to',
     poll: 'Poll in',
     change_chat: 'Changed',
+    inbox: 'To-do check read your chat',
+    context: 'To-do check looked back',
+    apply: 'To-do check saved',
+    check: 'To-do check',
   }
   const said = (a: Activity) =>
     [`${ACTIONS[a.action] ?? a.action}${a.name ? ` “${a.name}”` : ''}`, a.detail, ['ok', 'done'].includes(a.result) ? '' : a.result].filter(Boolean).join(', ')
@@ -86,6 +90,15 @@
       <input type="checkbox" role="switch" checked={now.ask} disabled={!now.enabled || saving} onchange={(e) => set({ ask: e.currentTarget.checked })} />
       <span>Ask me before each send</span>
     </label>
+    <label class="every">
+      <span>To-do check</span>
+      <select value={now.check} disabled={!now.enabled || saving} onchange={(e) => set({ check: e.currentTarget.value as Every })}>
+        <option value="hour">Every hour</option>
+        <option value="two_hours">Every two hours</option>
+        <option value="never">Never</option>
+      </select>
+    </label>
+    <p>Between 9 and 18, Claude reads what's new in your own chat and keeps your to-dos. Nothing new, no check.</p>
 
     <h3>Connected to</h3>
     {#each PROGRAMS as { target, name, after }}
@@ -126,6 +139,23 @@
     display: flex;
     flex-direction: column;
     max-height: calc(100vh - 40px);
+  }
+  .every {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    margin-top: 16px;
+    font-weight: 600;
+  }
+  .every select {
+    padding: 5px 8px;
+    border: 1px solid var(--shelf);
+    border-radius: 8px;
+    background: var(--door);
+    color: var(--ink);
+    font: inherit;
+    font-weight: 400;
   }
   .switch {
     display: flex;

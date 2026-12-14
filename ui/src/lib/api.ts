@@ -114,6 +114,20 @@ export interface Assistant {
   enabled: boolean
   /** Whether the user is asked before each send. */
   ask: boolean
+  /** How often the to-do check reads the own chat, between 9 and 18. */
+  check: Every
+}
+export type Every = 'hour' | 'two_hours' | 'never'
+export interface Todo {
+  id: number
+  text: string
+  category: string
+  /** `YYYY-MM-DD` or `YYYY-MM-DDTHH:MM`. */
+  due: string | null
+  state: 'open' | 'probably_done'
+  /** Why the check thinks it is done. */
+  evidence: string | null
+  created: number
 }
 /** Whether the Claude programs know the tools. */
 export interface Links {
@@ -132,7 +146,12 @@ export interface Activity {
 export const getAssistant = () => invoke<Assistant>('get_assistant')
 /** Takes a few seconds. */
 export const getLinks = () => invoke<Links>('get_links')
-export const setAssistant = (enabled: boolean, ask: boolean) => invoke<void>('set_assistant', { enabled, ask })
+export const setAssistant = (enabled: boolean, ask: boolean, check: Every) => invoke<void>('set_assistant', { enabled, ask, check })
+export const listTodos = () => invoke<{ todos: Todo[]; last_check: number | null }>('list_todos')
+export const setTodoState = (id: number, state: 'open' | 'done' | 'dismissed') => invoke<void>('set_todo_state', { id, state })
+/** Answers with what the check said, or "nothing new". */
+export const checkNow = () => invoke<string>('check_now')
+export const onTodosChanged = (changed: () => void) => listen('todos_changed', () => changed())
 export const addToClaude = (target: 'code' | 'desktop') => invoke<void>('add_to_claude', { target })
 export const getActivity = (limit: number) => invoke<Activity[]>('get_activity', { limit })
 

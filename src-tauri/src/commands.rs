@@ -3,10 +3,12 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use frigo_agent::check::Every;
 use frigo_agent::connect::{self, Link, Target};
 use frigo_agent::{Agent, Settings};
 use frigo_core::db::messages::Gallery;
 use frigo_core::db::stickers::Sticker;
+use frigo_core::db::todos::{State as TodoState, Todo};
 use frigo_core::db::views::MessageView;
 use frigo_core::media;
 use frigo_core::model::{Chat, Jid};
@@ -309,6 +311,39 @@ pub fn desk_ready(window: State<'_, Arc<Window>>) {
     window.listening();
 }
 
+/// The open and probably-done to-dos, and when the check last ran.
+#[derive(Serialize)]
+pub struct Todos {
+    todos: Vec<Todo>,
+    last_check: Option<i64>,
+}
+
+#[tauri::command]
+pub async fn list_todos(agent: State<'_, Arc<Agent>>) -> Answer<Todos> {
+    let todos = answer(agent.todos())?;
+    let last_check = answer(agent.last_check())?;
+    Ok(Todos { todos, last_check })
+}
+
+/// The user ticks a to-do off, dismisses it, or opens it again.
+#[tauri::command]
+pub async fn set_todo_state(
+    app: tauri::AppHandle,
+    agent: State<'_, Arc<Agent>>,
+    id: i64,
+    state: String,
+) -> Answer<()> {
+    let state = match state.as_str() {
+        "open" => TodoState::Open,
+        "done" => TodoState::Done,
+        "dismissed" => TodoState::Dismissed,
+        other => return Err(format!("a to-do can't be set to {other}")),
+    };
+    answer(agent.set_todo_state(id, state))?;
+    let _ = tauri::Emitter::emit(&app, agent::TODOS_EVENT, ());
+    Ok(())
+}
+
 /// Runs the to-do check now, whatever the time and setting, if the own chat has something new.
 #[tauri::command]
 pub async fn check_now(app: tauri::AppHandle, agent: State<'_, Arc<Agent>>) -> Answer<String> {
@@ -341,8 +376,12 @@ pub async fn get_links() -> Answer<Links> {
 }
 
 #[tauri::command]
-pub async fn set_assistant(agent: State<'_, Arc<Agent>>, enabled: bool, ask: bool) -> Answer<()> {
-    let check = answer(agent.settings())?.check;
+pub async fn set_assistant(
+    agent: State<'_, Arc<Agent>>,
+    enabled: bool,
+    ask: bool,
+    check: Every,
+) -> Answer<()> {
     answer(agent.set_settings(Settings {
         enabled,
         ask,

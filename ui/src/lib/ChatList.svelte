@@ -5,6 +5,7 @@
   import Avatar from './Avatar.svelte'
   import { excerpt } from './excerpt'
   import CleanUp from './CleanUp.svelte'
+  import Todos from './Todos.svelte'
   import { job } from './job.svelte'
   import Menu, { type Item } from './Menu.svelte'
   import Question from './Question.svelte'
@@ -63,6 +64,7 @@
   let question = $state<Question>()
   let cleanUp = $state<CleanUp>()
   let assistant = $state<Assistant>()
+  let todos = $state<Todos>()
 
   const archived = $derived(all.filter((c) => c.archived).length)
 
@@ -120,6 +122,7 @@
 
   function mainMenu(e: MouseEvent) {
     menu?.show(e, [
+      { label: 'To-dos…', act: () => todos?.show() },
       { label: 'Assistant…', act: () => assistant?.show() },
       { label: 'Clean up old chats…', act: () => cleanUp?.show() },
       { label: 'Unlink this PC…', act: unlink },
@@ -241,6 +244,7 @@
 <Question bind:this={question} />
 <CleanUp bind:this={cleanUp} chats={all} />
 <Assistant bind:this={assistant} />
+<Todos bind:this={todos} />
 
 <style>
   nav {

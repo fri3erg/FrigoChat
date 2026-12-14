@@ -2,7 +2,7 @@
 // http://localhost:1420/demo.html. Add ?qr, ?unlinked, ?offline or ?empty for the other screens. Not part of the app.
 import { emit } from '@tauri-apps/api/event'
 import { mockIPC, mockWindows } from '@tauri-apps/api/mocks'
-import type { Chat, MessageView, UiEvent } from './lib/api'
+import type { Chat, MessageView, Todo, UiEvent } from './lib/api'
 
 const ME = '390000000001@s.whatsapp.net'
 const ADA = '390000000002@s.whatsapp.net'
@@ -108,7 +108,11 @@ function change(jid: string, to: Partial<Chat>) {
 }
 
 const pinned: Record<string, string | null> = {}
-const assistant = { enabled: false, ask: false, code: 'not_added', desktop: 'not_added' }
+const assistant = { enabled: false, ask: false, check: 'hour', code: 'not_added', desktop: 'not_added' }
+let todos: Todo[] = [
+  { id: 1, text: 'Call the plumber', category: 'everyday', due: '2026-12-15T18:00', state: 'open', evidence: null, created: 1 },
+  { id: 2, text: 'Buy milk', category: 'everyday', due: null, state: 'probably_done', evidence: 'Ada said she bought it', created: 2 },
+]
 
 mockWindows('main')
 mockIPC(
@@ -134,7 +138,12 @@ mockIPC(
       case 'set_archived': return change(args.chat, { archived: args.archived, pinned: false })
       case 'set_muted': return change(args.chat, { muted: args.until !== 0 })
       case 'get_gallery': return (store[args.chat] ?? []).filter((m) => (args.gallery === 'files' ? ['document'] : ['image', 'video']).includes(m.kind.type)).reverse()
-      case 'get_assistant': return { enabled: assistant.enabled, ask: assistant.ask }
+      case 'get_assistant': return { enabled: assistant.enabled, ask: assistant.ask, check: assistant.check }
+      case 'list_todos': return { todos: todos.map((t) => ({ ...t })), last_check: Math.floor(Date.now() / 1000) - 1800 }
+      case 'set_todo_state':
+        todos = args.state === 'open' ? todos.map((t) => (t.id === args.id ? { ...t, state: 'open', evidence: null } : t)) : todos.filter((t) => t.id !== args.id)
+        return
+      case 'check_now': return 'nothing new'
       case 'get_links': return { code: assistant.code, desktop: assistant.desktop }
       case 'set_assistant': return void Object.assign(assistant, args)
       case 'add_to_claude': {
