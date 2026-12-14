@@ -82,6 +82,8 @@ pub struct Agent {
     most_bytes: u64,
     /// The batch the check was shown last, and the place in the own chat it ends at.
     pending: std::sync::Mutex<Option<(u64, (i64, i64))>>,
+    /// The batch the check last wrote to the user about.
+    asked: std::sync::Mutex<Option<u64>>,
     todos_page: PathBuf,
     /// Whether a check is running.
     checking: std::sync::atomic::AtomicBool,
@@ -106,6 +108,7 @@ impl Agent {
             last_send: tokio::sync::Mutex::default(),
             most_bytes: 100_000_000,
             pending: std::sync::Mutex::default(),
+            asked: std::sync::Mutex::default(),
             check_token: std::sync::Mutex::default(),
             checking: std::sync::atomic::AtomicBool::new(false),
         })

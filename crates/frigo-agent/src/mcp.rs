@@ -19,7 +19,7 @@ const INSTRUCTIONS: &str = r#"FrigoChat is the user's WhatsApp on this PC.
 const CHECK_INSTRUCTIONS: &str = "FrigoChat's to-do check: read the user's own chat with inbox, look around a message \
 with context, and save the changes to the to-do list with apply.";
 /// The only tools of the check, which nobody else may use.
-pub(crate) const CHECK_TOOLS: [&str; 3] = ["inbox", "context", "apply"];
+pub(crate) const CHECK_TOOLS: [&str; 4] = ["inbox", "context", "apply", "ask_user"];
 /// The first line of a connection from the check, with its token.
 pub(crate) const CALLER: &str = "frigo/caller";
 /// Tools that change nothing, so that a call can be repeated.
@@ -135,7 +135,9 @@ impl Agent {
         let for_check = CHECK_TOOLS.contains(&tool.as_str());
         match caller {
             Caller::Nobody => bail!("this connection's token is not valid: nothing is allowed"),
-            Caller::Check if !for_check => bail!("the check may use only inbox, context and apply"),
+            Caller::Check if !for_check => {
+                bail!("the check may use only inbox, context, apply and ask_user")
+            }
             Caller::Pc if for_check => bail!("there is no tool {tool}"),
             _ => {}
         }
@@ -224,6 +226,11 @@ impl Agent {
                 let after: Option<u32> = args.take("after")?;
                 args.end()?;
                 self.context(&message, before.unwrap_or(10), after.unwrap_or(3))
+            }
+            "ask_user" => {
+                let text: String = args.need("text")?;
+                args.end()?;
+                self.ask_user(&text)
             }
             "apply" => {
                 let changes: Value = args.need("changes")?;
@@ -315,6 +322,13 @@ fn check_tools() -> Value {
                 "additionalProperties": false,
             } }),
             &["changes"],
+        ),
+        tool(
+            "ask_user",
+            "Writes one short question to the user in their own chat, when a note is unclear or you are unsure \
+             whether something is done. At most once a check; the answer comes with a later check.",
+            json!({ "text": { "type": "string", "maxLength": 500 } }),
+            &["text"],
         ),
     ])
 }

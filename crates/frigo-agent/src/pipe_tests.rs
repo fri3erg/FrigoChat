@@ -227,7 +227,7 @@ async fn the_token_reaches_the_app() {
         .iter()
         .map(|t| t["name"].as_str().unwrap())
         .collect();
-    assert_eq!(tools, ["inbox", "context", "apply"]);
+    assert_eq!(tools, ["inbox", "context", "apply", "ask_user"]);
     assert_eq!(
         said(&check.call(2, "inbox", json!({})).await),
         "nothing new"

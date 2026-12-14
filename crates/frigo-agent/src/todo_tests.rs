@@ -394,3 +394,76 @@ fn a_check_ends_even_when_it_is_dropped() {
     assert!(!app.agent.checking());
     assert_eq!(app.agent.caller(Some(&token)), crate::Caller::Nobody);
 }
+
+fn own_texts(app: &TestApp) -> Vec<String> {
+    let me = frigo_core::model::Jid(ME.into());
+    frigo_core::db::messages::page(&app.conn(), &me, None, 50)
+        .unwrap()
+        .into_iter()
+        .filter_map(|m| m.text)
+        .collect()
+}
+
+#[tokio::test]
+async fn the_check_can_ask_once_in_the_own_chat() {
+    let app = TestApp::new(vec![mine("1", "chiamare Marco", 60)]);
+    on(&app);
+    assert!(
+        app.agent.ask_user("Which Marco?").is_err(),
+        "only after reading the inbox"
+    );
+    app.agent.inbox().unwrap();
+    app.agent.ask_user("Which Marco, and by when?").unwrap();
+    assert!(
+        own_texts(&app).contains(&"🤖 Which Marco, and by when?".to_string()),
+        "{:?}",
+        own_texts(&app)
+    );
+    assert!(
+        app.agent.ask_user("And another thing?").is_err(),
+        "one question a check"
+    );
+    assert!(app.agent.ask_user(&"x".repeat(501)).is_err());
+    let log = app.agent.activity(1).unwrap();
+    assert_eq!(
+        (log[0].action.as_str(), log[0].detail.as_str()),
+        ("ask", "1 question")
+    );
+}
+
+#[tokio::test]
+async fn its_questions_are_shown_but_start_nothing() {
+    let app = TestApp::new(vec![mine("1", "chiamare Marco", 120)]);
+    on(&app);
+    let inbox = app.agent.inbox().unwrap();
+    app.agent
+        .apply(&format!(r#"{{"batch":{}}}"#, batch(&inbox)))
+        .unwrap();
+    store(&app, mine("2", "🤖 Which Marco?", 90));
+    assert!(!app.agent.has_new().unwrap());
+    assert_eq!(app.agent.inbox().unwrap(), "nothing new");
+    store(&app, mine("3", "quello del calcetto", 60));
+    let inbox = app.agent.inbox().unwrap();
+    assert!(inbox.contains("🤖 you asked: Which Marco?"), "{inbox}");
+    assert!(inbox.contains("You: quello del calcetto"), "{inbox}");
+}
+
+#[test]
+fn a_question_cannot_mark_a_todo_done() {
+    let app = TestApp::new(vec![mine("1", "buy milk", 120)]);
+    on(&app);
+    let (id, _) = with_todo(&app, "buy milk");
+    store(&app, mine("2", "🤖 Did you buy the milk?", 90));
+    store(&app, mine("3", "not yet", 60));
+    let inbox = app.agent.inbox().unwrap();
+    let changes = format!(
+        r#"{{"batch":{},"done":[{{"id":{id},"source":"{}"}}]}}"#,
+        batch(&inbox),
+        line_ref(&inbox, "Did you buy")
+    );
+    assert!(app.agent.apply(&changes).is_err());
+    assert_eq!(
+        todos::get(&app.conn(), id).unwrap().unwrap().state,
+        State::Open
+    );
+}

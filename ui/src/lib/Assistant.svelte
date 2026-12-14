@@ -71,6 +71,7 @@
     context: 'To-do check looked back',
     apply: 'To-do check saved',
     check: 'To-do check',
+    ask: 'To-do check asked you',
   }
   const said = (a: Activity) =>
     [`${ACTIONS[a.action] ?? a.action}${a.name ? ` “${a.name}”` : ''}`, a.detail, ['ok', 'done'].includes(a.result) ? '' : a.result].filter(Boolean).join(', ')

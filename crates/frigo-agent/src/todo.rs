@@ -84,6 +84,16 @@ struct Done {
 }
 
 /// Whether the check is shown this message at all.
+/// A question the check asked the user earlier.
+fn asked(m: &Message) -> bool {
+    m.from_me
+        && m.text
+            .as_deref()
+            .unwrap_or_default()
+            .trim_start()
+            .starts_with('🤖')
+}
+
 fn offered(m: &Message) -> bool {
     let text = m.text.as_deref().unwrap_or_default().trim_start();
     let request = text
@@ -216,7 +226,7 @@ impl Agent {
                 break;
             }
             bound = Some((message.ts, row));
-            if offered(&message) {
+            if offered(&message) || asked(&message) {
                 shown.push(message);
             }
         }
@@ -226,13 +236,14 @@ impl Agent {
     /// Whether the own chat has anything new for the check.
     pub fn has_new(&self) -> Result<bool> {
         let own = self.own_chat()?;
-        Ok(!self.new_messages(&own)?.0.is_empty())
+        Ok(self.new_messages(&own)?.0.iter().any(offered))
     }
 
     pub fn inbox(&self) -> Result<String> {
         let own = self.own_chat()?;
         let (shown, bound) = self.new_messages(&own)?;
-        if shown.is_empty() {
+        // Its own questions alone are nothing new.
+        if !shown.iter().any(offered) {
             self.log_as("check", "inbox", None, "0 messages".into(), "ok");
             return Ok(NOTHING_NEW.into());
         }
@@ -268,8 +279,19 @@ impl Agent {
     }
 
     fn message_line(&self, m: &Message) -> String {
-        let who = if m.forwarded { "↪ forwarded" } else { "You" };
-        let text = display_text(&m.kind, m.text.as_deref());
+        let who = match () {
+            _ if asked(m) => "🤖 you asked",
+            _ if m.forwarded => "↪ forwarded",
+            _ => "You",
+        };
+        let mut text = display_text(&m.kind, m.text.as_deref());
+        if asked(m) {
+            text = text
+                .trim_start()
+                .trim_start_matches('🤖')
+                .trim_start()
+                .to_string();
+        }
         format!(
             "{} {} {who}: {}",
             self.refs.message(&m.chat, &m.id),
@@ -308,6 +330,35 @@ impl Agent {
             "ok",
         );
         Ok(lines.join("\n"))
+    }
+
+    /// Writes to the user in their own chat, once a check, after reading the inbox. Starts with 🤖, so later
+    /// checks know it for the check's own words.
+    pub fn ask_user(&self, text: &str) -> Result<String> {
+        let own = self.own_chat()?;
+        let text = text.trim();
+        ensure!(!text.is_empty(), "the question is empty");
+        ensure!(
+            text.chars().count() <= MOST_CHARS,
+            "at most {MOST_CHARS} characters"
+        );
+        let batch = self
+            .pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .map(|(n, _)| n);
+        let batch = batch.context("call inbox first: ask only about its messages")?;
+        {
+            let mut asked = self.asked.lock().unwrap_or_else(|e| e.into_inner());
+            ensure!(
+                *asked != Some(batch),
+                "one question a check: it was asked already"
+            );
+            *asked = Some(batch);
+        }
+        self.runtime.send_text(&own, &format!("🤖 {text}"), None)?;
+        self.log_as("check", "ask", Some(&own), "1 question".into(), "ok");
+        Ok("Written in the user's own chat. Their answer comes with a later check.".into())
     }
 
     /// The message a source names, which must be in the own chat.
@@ -386,6 +437,12 @@ impl Agent {
                 source.from_me,
                 "to-do t{}: only the user's own message can mark it done",
                 item.id
+            );
+            ensure!(
+                !asked(&source),
+                "to-do t{}: {} is your own question, not the user's answer",
+                item.id,
+                item.source
             );
         }
         let now = unix_now();

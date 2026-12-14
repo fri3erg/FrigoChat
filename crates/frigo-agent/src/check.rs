@@ -92,6 +92,7 @@ pub fn command(claude: &Path, folder: &Path) -> tokio::process::Command {
             "mcp__frigo__inbox",
             "mcp__frigo__context",
             "mcp__frigo__apply",
+            "mcp__frigo__ask_user",
         ])
         .args([
             "--setting-sources",
@@ -315,6 +316,7 @@ mod tests {
             "mcp__frigo__inbox",
             "mcp__frigo__context",
             "mcp__frigo__apply",
+            "mcp__frigo__ask_user",
             "--setting-sources",
             "",
             "--disable-slash-commands",
