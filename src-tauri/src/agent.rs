@@ -265,8 +265,15 @@ pub fn copy_for_assistants() -> Result<PathBuf> {
         || copy.metadata().and_then(|m| m.modified()).ok() < this.metadata()?.modified().ok()
     {
         std::fs::create_dir_all(copy.parent().context("no folder")?)?;
-        // Fails while assistants use the old one, which still works.
-        if let Err(e) = std::fs::copy(&this, &copy) {
+        // A program that is running can't be replaced, but it can be renamed: assistants using the old one keep it,
+        // and the next ones start the new one.
+        let aside = copy.with_extension("old.exe");
+        let _ = std::fs::remove_file(&aside);
+        let copied = std::fs::copy(&this, &copy).or_else(|_| {
+            std::fs::rename(&copy, &aside)?;
+            std::fs::copy(&this, &copy)
+        });
+        if let Err(e) = copied {
             tracing::warn!("could not update the copy for assistants: {e}");
         }
     }
