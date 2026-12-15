@@ -31,6 +31,10 @@ pub enum Outside {
         chat: Jid,
         name: String,
     },
+    /// The assistant wrote to the user in their own chat.
+    Answer {
+        text: String,
+    },
 }
 
 /// Returns where to send what happens. `dir` is the app's folder.
@@ -90,6 +94,16 @@ fn follow(app: &AppHandle, dir: &Path, events: &Receiver<Outside>) {
         let mut chats_changed = false;
         for event in std::iter::once(first).chain(events.try_iter()) {
             match event {
+                Outside::Answer { text } => {
+                    let own = runtime(app).and_then(|r| r.own_address());
+                    let shown = toasts
+                        .as_mut()
+                        .zip(own)
+                        .map(|(t, own)| t.show_answer(own, &text));
+                    if let Some(Err(e)) = shown {
+                        tracing::error!("could not show a notification: {e:#}");
+                    }
+                }
                 Outside::DraftReady { chat, name } => {
                     let shown = toasts.as_mut().map(|t| t.show_draft(chat, &name));
                     if let Some(Err(e)) = shown {

@@ -2,9 +2,11 @@
 
 use std::collections::HashSet;
 
+use std::path::Path;
+
 use anyhow::{Context, Result, bail, ensure};
 use chrono::{DateTime, Local};
-use frigo_core::db::{assistant, kv, messages};
+use frigo_core::db::{assistant, contacts, kv, messages};
 use frigo_core::model::{Chat, Jid, Message, Origin};
 use frigo_core::unix_now;
 
@@ -75,6 +77,8 @@ pub(crate) enum What {
     },
     Forward {
         message: String,
+        /// Who wrote it, and its beginning: what the user is asked to confirm.
+        about: String,
     },
     Poll {
         question: String,
@@ -86,6 +90,12 @@ pub(crate) enum What {
 const MOST_CHATS: usize = 5;
 const MOST_REPLIES: u32 = 5;
 const MOST_REPLY_CHARS: usize = 2000;
+const PROMPT: &str = include_str!("request_prompt.md");
+/// How many messages of the own chat come with a request, from how long ago.
+const CONTEXT_MESSAGES: usize = 20;
+const CONTEXT_SECS: i64 = 86_400;
+/// How long a request waits for the check to finish.
+const WAIT_FOR_TURN: std::time::Duration = std::time::Duration::from_secs(5 * 60);
 const KEPT: &str = "the app asks the user in their own chat before sending, and sends it itself if they confirm. \
                     Don't send it again; tell the user what you prepared.";
 
@@ -109,20 +119,17 @@ fn about(what: &What) -> String {
                 .as_deref()
                 .map(|t| format!("“{t}”"))
                 .unwrap_or_default();
-            let names: Vec<&str> = files
-                .iter()
-                .map(|f| f.rsplit(['\\', '/']).next().unwrap_or(f))
-                .collect();
-            if !names.is_empty() {
+            // The whole path: the user must see which file it is.
+            if !files.is_empty() {
                 line += &format!(
                     "{}files: {}",
                     if line.is_empty() { "" } else { " and " },
-                    names.join(", ")
+                    files.join(", ")
                 );
             }
             line
         }
-        What::Forward { .. } => "a forwarded message".into(),
+        What::Forward { about, .. } => format!("forward {about}"),
         What::Poll { question, .. } => format!("the poll “{question}”"),
     }
 }
@@ -208,6 +215,7 @@ impl Agent {
         let sent = self
             .runtime
             .send_text_by(own, text, None, Origin::Assistant)?;
+        self.desk.answered(text);
         self.mark(own, &sent.message, "said")
     }
 
@@ -343,7 +351,7 @@ impl Agent {
                     self.send(&chat, text.as_deref(), files, reply_to.as_deref())
                         .await
                 }
-                What::Forward { message } => {
+                What::Forward { message, .. } => {
                     self.forward(message, std::slice::from_ref(&chat)).await
                 }
                 What::Poll {
@@ -363,27 +371,35 @@ impl Agent {
 
     /// The user named this person in the conversation, and nobody else fits that name.
     fn named_by_user(&self, chat: &Chat) -> Result<bool> {
-        let unsaved = chat.name.starts_with(['~', '+']) || chat.name.trim().is_empty();
-        if chat.is_group || unsaved {
+        // Only a name the user saved: a chat's name may be one the other person chose.
+        let saved = |jid: &Jid| {
+            self.runtime
+                .with_writer(|conn| contacts::saved_name(conn, jid))
+        };
+        let Some(saved_name) = saved(&chat.jid)?.filter(|_| !chat.is_group) else {
             return Ok(false);
-        }
+        };
         let said = self.talk().said.join("\n");
-        let first = chat
-            .name
+        let first = saved_name
             .split_whitespace()
             .next()
             .unwrap_or_default()
             .to_string();
-        let name = if names(&said, &chat.name) {
-            chat.name.clone()
+        let name = if names(&said, &saved_name) {
+            saved_name.clone()
         } else if first.chars().count() >= 2 && names(&said, &first) {
             first
         } else {
             return Ok(false);
         };
-        let others = (self.runtime.chats()?.into_iter())
-            .filter(|c| c.jid != chat.jid && !c.is_group && names(&c.name, &name))
-            .count();
+        let mut others = 0;
+        for other in self.runtime.chats()? {
+            let fits = other.jid != chat.jid && !other.is_group && names(&other.name, &name);
+            others += usize::from(
+                fits || (other.jid != chat.jid
+                    && saved(&other.jid)?.is_some_and(|n| names(&n, &name))),
+            );
+        }
         Ok(others == 0)
     }
 
@@ -431,7 +447,21 @@ impl Agent {
     }
 
     pub fn keep_forward(&self, message: &str, chats: &[String]) -> Result<String> {
-        self.message_of(message)?;
+        let (from, id) = self.message_of(message)?;
+        let view = self
+            .runtime
+            .message(&from, &id)?
+            .context("this message is gone")?;
+        let who = if view.message.from_me {
+            "You".to_string()
+        } else {
+            view.sender_name.clone()
+        };
+        let mut start: String = view.display.chars().take(120).collect();
+        if start.len() < view.display.len() {
+            start.push('…');
+        }
+        let about = format!("{who}'s message “{start}”");
         let mut answers = Vec::new();
         for chat in chats {
             let found = self.chat_of(chat)?;
@@ -440,6 +470,7 @@ impl Agent {
                 &found,
                 What::Forward {
                     message: message.into(),
+                    about: about.clone(),
                 },
             ));
         }
@@ -487,5 +518,118 @@ impl Agent {
             self.wait_for_answer();
         }
         Ok("Written in the user's own chat.".into())
+    }
+    /// What Claude gets for a request: the rules, the recent own chat and the request.
+    pub fn request_input(&self, found: &Found) -> String {
+        let since = unix_now() - CONTEXT_SECS;
+        let line = |m: &Message| {
+            let text = m.text.as_deref().unwrap_or_default().replace('\n', " ⏎ ");
+            match asked(m) {
+                true => format!(
+                    "{} 🤖: {}",
+                    time(m.ts),
+                    text.trim_start_matches('🤖').trim()
+                ),
+                false => format!("{} You: {text}", time(m.ts)),
+            }
+        };
+        let recent: Vec<String> = (self.runtime.own_address())
+            .and_then(|own| self.runtime.messages(&own, None, 100).ok())
+            .unwrap_or_default()
+            .into_iter()
+            .map(|v| v.message)
+            .filter(|m| m.ts >= since && m.id != found.message.id && (counted(m) || asked(m)))
+            .map(|m| line(&m))
+            .collect();
+        let recent = &recent[recent.len().saturating_sub(CONTEXT_MESSAGES)..];
+        let quoted = (found.message.quoted_id.as_deref())
+            .zip(self.runtime.own_address())
+            .and_then(|(id, own)| self.runtime.message(&own, id).ok().flatten())
+            .map(|v| format!("\nIt replies to: {}", line(&v.message)))
+            .unwrap_or_default();
+        let what = match found.kind {
+            Kind::New => "The request",
+            Kind::Answer | Kind::Confirm => "The user's answer to you",
+        };
+        let recent = match recent.is_empty() {
+            true => "(nothing else lately)".to_string(),
+            false => recent.join("\n"),
+        };
+        format!(
+            "{PROMPT}\nNow: {}\n\nTheir own chat, oldest first:\n{recent}\n\n{what}:\n{}{quoted}\n",
+            Local::now().format("%A %Y-%m-%d %H:%M"),
+            found.message.text.as_deref().unwrap_or_default(),
+        )
+    }
+
+    /// Acts on the next request of the own chat, if there is one and no check is running. Answers whether it did.
+    pub async fn serve_request(&self, claude: &Path, mcp: &Path, folder: &Path) -> Result<bool> {
+        if self.checking() {
+            return Ok(false);
+        }
+        let Some(found) = self.next_request()? else {
+            return Ok(false);
+        };
+        let own = (self.runtime.own_address())
+            .context("FrigoChat doesn't know the user's own number yet")?;
+        if found.kind == Kind::Confirm {
+            self.send_kept().await?;
+            self.log_as("request", "confirmed", Some(&own), String::new(), "done");
+            return Ok(true);
+        }
+        self.begin_request(&found);
+        let start = tokio::time::Instant::now();
+        let (running, token) = loop {
+            if let Some(turn) = self.begin(crate::Caller::Request) {
+                break turn;
+            }
+            if start.elapsed() > WAIT_FOR_TURN {
+                self.say(
+                    &own,
+                    "🤖 I'm busy with something else; ask me again in a few minutes.",
+                )?;
+                return Ok(true);
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+        };
+        let input = self.request_input(&found);
+        let ran = (self.run_claude(
+            claude,
+            mcp,
+            folder,
+            &token,
+            crate::check::request_command,
+            &input,
+        ))
+        .await;
+        drop(running);
+        let replies = self.talk().replies;
+        let result = match ran {
+            Ok(Some(said)) => {
+                if replies == 0 && !said.is_empty() {
+                    let said: String = said.chars().take(MOST_REPLY_CHARS).collect();
+                    self.say(&own, &format!("🤖 {said}"))?;
+                }
+                "done".to_string()
+            }
+            Ok(None) => {
+                self.say(&own, "🤖 That took more than 5 minutes, so I stopped it. Try again, perhaps in smaller steps.")?;
+                "timed out".to_string()
+            }
+            Err(e) => {
+                let why = match e.to_string().contains("Claude Code not found") {
+                    true => "Claude Code isn't installed on this PC.".to_string(),
+                    false => format!(
+                        "Something went wrong: {}",
+                        e.to_string().lines().next().unwrap_or_default()
+                    ),
+                };
+                self.say(&own, &format!("🤖 I couldn't do that. {why}"))?;
+                format!("failed: {}", why.chars().take(80).collect::<String>())
+            }
+        };
+        self.end_request()?;
+        self.log_as("request", "request", None, String::new(), &result);
+        Ok(true)
     }
 }

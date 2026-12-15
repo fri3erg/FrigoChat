@@ -57,6 +57,17 @@ impl Toasts {
         Ok(())
     }
 
+    /// Shows what the assistant wrote to the user in their own chat. Kept like a draft's: the user's own messages
+    /// are never unread.
+    pub fn show_answer(&mut self, own: Jid, text: &str) -> Result<()> {
+        let toast = self.pop_up(&own, "Claude", text, None)?;
+        self.drafts.push_back(toast);
+        if self.drafts.len() > DRAFTS_KEPT {
+            self.drafts.pop_front();
+        }
+        Ok(())
+    }
+
     /// Says that the assistant left a draft in a chat.
     pub fn show_draft(&mut self, chat: Jid, name: &str) -> Result<()> {
         let title = format!("Draft for {name}");

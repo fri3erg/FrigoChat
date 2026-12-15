@@ -60,6 +60,8 @@ pub trait Desk: Send + Sync {
     async fn draft(&self, draft: Draft) -> Result<Drafted>;
     /// Asks the user whether to send this. `None` if they don't answer in time.
     async fn confirm(&self, ask: Draft, within: Duration) -> Result<Option<bool>>;
+    /// The assistant wrote to the user in their own chat: the phone doesn't ring for their own messages.
+    fn answered(&self, _text: &str) {}
 }
 
 /// Who is using the tools on a connection.

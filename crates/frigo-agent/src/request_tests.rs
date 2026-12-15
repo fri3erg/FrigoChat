@@ -453,3 +453,141 @@ async fn what_an_assistant_sends_never_counts() {
     );
     assert!(sent(&app).iter().all(|(to, _)| to != crate::testing::ANNA));
 }
+
+#[tokio::test]
+async fn the_input_has_the_request_and_its_context() {
+    let app = TestApp::new(vec![
+        phone("0", "an old note", 2 * 86_400),
+        phone("1", "the plumber comes at 5", 600),
+        mine("2", "from the stolen device", 500, Some(Origin::Other)),
+        mine("3", "🤖 Which Marco?", 400, Some(Origin::Assistant)),
+    ]);
+    on(&app);
+    store(
+        &app,
+        phone("4", "@claude remind me what time the plumber comes", 5),
+    );
+    let found = app.agent.next_request().unwrap().unwrap();
+    let input = app.agent.request_input(&found);
+    assert!(
+        input.contains("@claude remind me what time the plumber comes"),
+        "{input}"
+    );
+    assert!(
+        input.contains("the plumber comes at 5") && input.contains("Which Marco?"),
+        "{input}"
+    );
+    assert!(
+        !input.contains("stolen device") && !input.contains("an old note"),
+        "{input}"
+    );
+}
+
+#[tokio::test]
+async fn a_missing_claude_is_said_in_the_own_chat() {
+    let app = TestApp::new(vec![phone("0", "a note", 3600)]);
+    on(&app);
+    store(&app, phone("1", "@claude hi", 5));
+    let folder = app.dir.path().join("request");
+    let ran = app
+        .agent
+        .serve_request(
+            std::path::Path::new(r"C:\no\claude.exe"),
+            std::path::Path::new("mcp.exe"),
+            &folder,
+        )
+        .await;
+    assert!(ran.unwrap());
+    assert!(
+        own_texts(&app)
+            .iter()
+            .any(|t| t.starts_with("🤖") && t.contains("Claude Code")),
+        "{:?}",
+        own_texts(&app)
+    );
+    assert!(!app.agent.checking());
+}
+
+#[tokio::test]
+async fn requests_run_one_at_a_time() {
+    let app = TestApp::new(vec![phone("0", "a note", 3600)]);
+    on(&app);
+    store(&app, phone("1", "@claude hi", 5));
+    let folder = app.dir.path().join("request");
+    let (busy, _) = app.agent.begin_check().unwrap();
+    let ran = app
+        .agent
+        .serve_request(
+            std::path::Path::new(r"C:\no\claude.exe"),
+            std::path::Path::new("mcp.exe"),
+            &folder,
+        )
+        .await;
+    assert!(!ran.unwrap(), "nothing while the check runs");
+    drop(busy);
+    assert!(
+        app.agent.next_request().unwrap().is_some(),
+        "the request still waits"
+    );
+}
+
+#[tokio::test]
+async fn a_name_somebody_gave_themselves_is_not_enough() {
+    let app = TestApp::new(vec![text(
+        "m",
+        "395@s.whatsapp.net",
+        "hi",
+        unix_now() - 3600,
+    )]);
+    // Not in the address book: the chat's name is one they could have chosen.
+    app.conn()
+        .execute(
+            "UPDATE chats SET name = 'Marco' WHERE jid = '395@s.whatsapp.net'",
+            [],
+        )
+        .unwrap();
+    on(&app);
+    request(&app, "1", "@claude tell Marco hi");
+    let (text, _) = call(
+        &app,
+        "send",
+        serde_json::json!({ "chat": app.chat("395@s.whatsapp.net"), "text": "hi" }),
+    )
+    .await;
+    assert!(text.contains("asks the user"), "{text}");
+    assert!(sent(&app).is_empty());
+}
+
+#[tokio::test]
+async fn the_question_shows_what_would_go_out() {
+    let app = with_people();
+    on(&app);
+    let message = app
+        .agent
+        .read_chat(&app.chat(crate::testing::ANNA), 5, None, None)
+        .unwrap();
+    let reference = message
+        .lines()
+        .find(|l| l.starts_with("m-"))
+        .unwrap()
+        .split_whitespace()
+        .next()
+        .unwrap()
+        .to_string();
+    request(&app, "1", "@claude forward it to the group");
+    call(
+        &app,
+        "forward",
+        serde_json::json!({ "message": reference, "chats": [app.chat(GROUP)] }),
+    )
+    .await;
+    app.agent.end_request().unwrap();
+    let question = own_texts(&app)
+        .into_iter()
+        .find(|t| t.starts_with("🤖 Send this?"))
+        .unwrap();
+    assert!(
+        question.contains("Anna Bianchi") && question.contains("“hi”"),
+        "{question}"
+    );
+}

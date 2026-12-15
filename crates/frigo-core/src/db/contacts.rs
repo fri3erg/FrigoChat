@@ -35,6 +35,14 @@ pub fn name_mentions(conn: &Connection, text: &str) -> String {
     })
 }
 
+/// The name the user saved for somebody in their address book, if they did.
+pub fn saved_name(conn: &Connection, jid: &Jid) -> Result<Option<String>> {
+    Ok(conn
+        .prepare_cached("SELECT name FROM contacts WHERE jid = ?1 AND saved")?
+        .query_row([&jid.0], |r| r.get(0))
+        .optional()?)
+}
+
 fn known_name(conn: &Connection, jid: &Jid) -> Result<Option<String>> {
     let found: Option<Option<String>> = conn
         .prepare_cached(

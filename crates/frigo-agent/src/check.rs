@@ -75,25 +75,35 @@ pub fn due_now(last: Option<i64>, every: Every, running: bool) -> bool {
 
 /// Claude Code with only the check's tools, none of the user's settings, and their subscription.
 pub fn command(claude: &Path, folder: &Path) -> tokio::process::Command {
+    let tools = ["inbox", "context", "apply", "ask_user"];
+    claude_command(claude, folder, "haiku", &tools)
+}
+
+/// For a request from the own chat: a stronger model, and the request tools.
+pub fn request_command(claude: &Path, folder: &Path) -> tokio::process::Command {
+    claude_command(claude, folder, "sonnet", &crate::mcp::REQUEST_TOOLS)
+}
+
+fn claude_command(
+    claude: &Path,
+    folder: &Path,
+    model: &str,
+    tools: &[&str],
+) -> tokio::process::Command {
     let mut command = tokio::process::Command::new(claude);
     command
         .args([
             "-p",
             "--model",
-            "haiku",
+            model,
             "--tools",
             "",
             "--strict-mcp-config",
             "--mcp-config",
         ])
         .arg(folder.join("mcp.json"))
-        .args([
-            "--allowedTools",
-            "mcp__frigo__inbox",
-            "mcp__frigo__context",
-            "mcp__frigo__apply",
-            "mcp__frigo__ask_user",
-        ])
+        .arg("--allowedTools")
+        .args(tools.iter().map(|t| format!("mcp__frigo__{t}")))
         .args([
             "--setting-sources",
             "",
@@ -164,10 +174,11 @@ impl Agent {
         let Some((running, token)) = self.begin_check() else {
             bail!("a check is running already");
         };
-        let config = folder.join("mcp.json");
-        let ran = self.run_claude(claude, mcp, folder, &config, &token).await;
+        let ran = self
+            .run_claude(claude, mcp, folder, &token, command, PROMPT)
+            .await;
+        let ran = ran.map(|said| said.map(|s| s.lines().last().unwrap_or_default().to_string()));
         drop(running);
-        let _ = std::fs::remove_file(&config);
         let saved = self.applied_batch().unwrap_or(0) > before;
         let (result, answer) = outcome(ran, saved);
         let stamped = self
@@ -181,44 +192,52 @@ impl Agent {
     }
 
     /// `None` when it took too long and was stopped.
-    async fn run_claude(
+    /// Starts Claude Code with `input` and waits at most 5 minutes. Answers what it printed, or `None` when it took
+    /// too long and was stopped.
+    pub(crate) async fn run_claude(
         &self,
         claude: &Path,
         mcp: &Path,
         folder: &Path,
-        config: &Path,
         token: &str,
+        build: fn(&Path, &Path) -> tokio::process::Command,
+        input: &str,
     ) -> Result<Option<String>> {
         ensure!(claude.is_file(), "Claude Code not found");
         std::fs::create_dir_all(folder)?;
+        let config = folder.join("mcp.json");
         let servers = serde_json::json!({ "mcpServers": { "frigo": {
             "command": mcp, "args": ["mcp"], "env": { "FRIGO_TOKEN": token } } } });
-        std::fs::write(config, servers.to_string())?;
-        let mut child = command(claude, folder)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .context("Claude Code could not start")?;
-        let mut input = child.stdin.take().context("no input")?;
-        input.write_all(PROMPT.as_bytes()).await?;
-        drop(input);
-        match tokio::time::timeout(TAKES_AT_MOST, child.wait_with_output()).await {
-            Ok(output) => {
-                let output = output?;
-                ensure!(
-                    output.status.success(),
-                    "Claude Code ended with {}",
-                    output.status
-                );
-                let said = String::from_utf8_lossy(&output.stdout);
-                Ok(Some(
-                    said.trim().lines().last().unwrap_or_default().to_string(),
-                ))
+        std::fs::write(&config, servers.to_string())?;
+        let ran = async {
+            let mut child = build(claude, folder)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn()
+                .context("Claude Code could not start")?;
+            let mut writer = child.stdin.take().context("no input")?;
+            writer.write_all(input.as_bytes()).await?;
+            drop(writer);
+            match tokio::time::timeout(TAKES_AT_MOST, child.wait_with_output()).await {
+                Ok(output) => {
+                    let output = output?;
+                    ensure!(
+                        output.status.success(),
+                        "Claude Code ended with {}",
+                        output.status
+                    );
+                    Ok(Some(
+                        String::from_utf8_lossy(&output.stdout).trim().to_string(),
+                    ))
+                }
+                // Dropping it ends it.
+                Err(_) => Ok(None),
             }
-            // Dropping it ends it.
-            Err(_) => Ok(None),
         }
+        .await;
+        let _ = std::fs::remove_file(&config);
+        ran
     }
 }
 
@@ -263,6 +282,27 @@ mod tests {
 
     fn ago(now: DateTime<Local>, minutes: i64) -> Option<i64> {
         Some(now.timestamp() - minutes * 60)
+    }
+
+    #[test]
+    fn the_request_command_uses_sonnet_and_only_request_tools() {
+        let command = request_command(Path::new(r"C:\claude.exe"), Path::new(r"C:\request"));
+        let args: Vec<String> = command
+            .as_std()
+            .get_args()
+            .map(|a| a.to_string_lossy().into())
+            .collect();
+        let model = args.iter().position(|a| a == "--model").unwrap();
+        assert_eq!(args[model + 1], "sonnet");
+        let tools = args.iter().position(|a| a == "--allowedTools").unwrap();
+        let allowed: Vec<&str> = args[tools + 1..]
+            .iter()
+            .take_while(|a| a.starts_with("mcp__"))
+            .map(String::as_str)
+            .collect();
+        assert_eq!(allowed.len(), 10);
+        assert!(allowed.contains(&"mcp__frigo__reply") && !allowed.contains(&"mcp__frigo__draft"));
+        assert!(args.windows(2).any(|w| w == ["--tools", ""]));
     }
 
     #[test]

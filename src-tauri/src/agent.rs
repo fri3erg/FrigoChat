@@ -150,6 +150,11 @@ impl Desk for Window {
         }
         Ok(answer.map(|a| a == Answer::Yes))
     }
+
+    fn answered(&self, text: &str) {
+        let shown = text.trim_start_matches('🤖').trim().to_string();
+        let _ = self.outside.send(Outside::Answer { text: shown });
+    }
 }
 
 /// Lets assistants in. They get answers only once the user has turned that on.
@@ -183,6 +188,7 @@ pub fn start(app: &AppHandle, runtime: Arc<Runtime>, outside: Sender<Outside>) {
     });
     app.manage(agent.clone());
     schedule(app.clone(), agent.clone());
+    serve_requests(agent.clone());
     tauri::async_runtime::spawn(async move {
         let served = async { pipe::serve(agent, &pipe::name()?).await };
         if let Err(e) = served.await {
@@ -214,6 +220,25 @@ fn schedule(app: AppHandle, agent: Arc<Agent>) {
             }
             if let Err(e) = self::check(&app, &agent).await {
                 tracing::warn!("the to-do check failed: {e:#}");
+            }
+        }
+    });
+}
+
+/// Looks every few seconds for `@claude` in the own chat, and answers one request at a time.
+fn serve_requests(agent: Arc<Agent>) {
+    tauri::async_runtime::spawn(async move {
+        let mut every = tokio::time::interval(Duration::from_secs(3));
+        loop {
+            every.tick().await;
+            let claude = connect::claude_code().unwrap_or_default();
+            let folder = std::env::var_os("LOCALAPPDATA")
+                .map(|l| PathBuf::from(l).join(r"FrigoChat\request"));
+            let (Some(folder), Ok(mcp)) = (folder, std::env::current_exe()) else {
+                continue;
+            };
+            if let Err(e) = agent.serve_request(&claude, &mcp, &folder).await {
+                tracing::warn!("a request failed: {e:#}");
             }
         }
     });
