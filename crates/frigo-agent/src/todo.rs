@@ -83,16 +83,23 @@ struct Done {
     source: String,
 }
 
+/// What starts the assistant's messages in the own chat. Older ones started with 🤖.
+pub const MARK: &str = "🔶";
+
+/// The text after the assistant's mark, if it starts with one.
+pub fn unmarked(text: &str) -> Option<&str> {
+    let text = text.trim_start();
+    text.strip_prefix(MARK)
+        .or_else(|| text.strip_prefix('🤖'))
+        .map(str::trim_start)
+}
+
 /// Whether the check is shown this message at all.
 /// A message the assistant wrote: a question of the check, or an answer to a request.
 pub(crate) fn asked(m: &Message) -> bool {
     m.from_me
         && m.origin == Some(Origin::Assistant)
-        && m.text
-            .as_deref()
-            .unwrap_or_default()
-            .trim_start()
-            .starts_with('🤖')
+        && unmarked(m.text.as_deref().unwrap_or_default()).is_some()
 }
 
 fn offered(m: &Message) -> bool {
@@ -104,7 +111,7 @@ fn offered(m: &Message) -> bool {
         || matches!(&m.kind, MessageKind::Unsupported { type_name } if type_name == "view_once");
     // Only the phone and this FrigoChat: another linked device may be somebody else's.
     let theirs = matches!(m.origin, Some(Origin::Phone | Origin::Here));
-    theirs && !(request || text.starts_with('🤖') || unseen)
+    theirs && !(request || unmarked(text).is_some() || unseen)
 }
 
 fn cut(text: &str) -> String {
@@ -303,23 +310,32 @@ impl Agent {
 
     fn message_line(&self, m: &Message) -> String {
         let who = match () {
-            _ if asked(m) => "🤖 you asked",
+            _ if asked(m) => "🔶 you asked",
             _ if m.forwarded => "↪ forwarded",
             _ => "You",
         };
-        let mut text = display_text(&m.kind, m.text.as_deref());
-        if asked(m) {
-            text = text
-                .trim_start()
-                .trim_start_matches('🤖')
-                .trim_start()
-                .to_string();
-        }
+        let shown = |m: &Message| {
+            let text = display_text(&m.kind, m.text.as_deref());
+            cut(unmarked(&text).unwrap_or(&text))
+        };
+        let replying = (m.quoted_id.as_deref())
+            .and_then(|id| self.runtime.message(&m.chat, id).ok().flatten())
+            .map(|v| v.message)
+            .map(|q| match () {
+                _ if asked(&q) => format!(" (replying to {MARK}: {})", shown(&q)),
+                // Another linked device may be somebody else's: what it wrote isn't shown.
+                _ if !matches!(q.origin, Some(Origin::Phone | Origin::Here)) || q.edited => {
+                    " (replying to a message from another device)".into()
+                }
+                _ if q.forwarded => format!(" (replying to ↪ forwarded: {})", shown(&q)),
+                _ => format!(" (replying to You: {})", shown(&q)),
+            })
+            .unwrap_or_default();
         format!(
-            "{} {} {who}: {}",
+            "{} {} {who}{replying}: {}",
             self.refs.message(&m.chat, &m.id),
             when(m.ts),
-            cut(&text)
+            shown(m)
         )
     }
 
@@ -355,7 +371,7 @@ impl Agent {
         Ok(lines.join("\n"))
     }
 
-    /// Writes to the user in their own chat, once a check, after reading the inbox. Starts with 🤖, so later
+    /// Writes to the user in their own chat, once a check, after reading the inbox. Starts with 🔶, so later
     /// checks know it for the check's own words.
     pub fn ask_user(&self, text: &str) -> Result<String> {
         let own = self.own_chat()?;
@@ -385,7 +401,7 @@ impl Agent {
         }
         self.runtime.send_text_by(
             &own,
-            &format!("🤖 {text}"),
+            &format!("🔶 {text}"),
             None,
             frigo_core::model::Origin::Assistant,
         )?;

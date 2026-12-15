@@ -70,13 +70,13 @@ impl Agent {
         }
         due_now.sort();
         let text = match due_now.as_slice() {
-            [(_, what, due)] => format!("🤖 Reminder: {what}, due {}", due_words(due, now)),
+            [(_, what, due)] => format!("🔶 Reminder: {what}, due {}", due_words(due, now)),
             many => {
                 let lines: Vec<_> = many
                     .iter()
                     .map(|(_, what, due)| format!("• {what}, due {}", due_words(due, now)))
                     .collect();
-                format!("🤖 Reminders:\n{}", lines.join("\n"))
+                format!("🔶 Reminders:\n{}", lines.join("\n"))
             }
         };
         self.say(&own, &text)?;

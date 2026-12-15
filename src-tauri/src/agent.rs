@@ -152,7 +152,10 @@ impl Desk for Window {
     }
 
     fn answered(&self, text: &str) {
-        let shown = text.trim_start_matches('🤖').trim().to_string();
+        let shown = frigo_agent::unmarked(text)
+            .unwrap_or(text)
+            .trim()
+            .to_string();
         let _ = self.outside.send(Outside::Answer { text: shown });
     }
 }

@@ -22,7 +22,7 @@ pub(crate) const ANSWER_WITHIN: i64 = 15 * 60;
 const YES: [&str; 9] = [
     "ok", "yes", "sì", "si", "va bene", "send", "manda", "invia", "👍",
 ];
-const OTHER_DEVICE: &str = "🤖 Somebody wrote @claude from another linked device. If that wasn't you, check \
+const OTHER_DEVICE: &str = "🔶 Somebody wrote @claude from another linked device. If that wasn't you, check \
                             Linked devices on your phone.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -155,9 +155,14 @@ pub(crate) fn is_yes(text: &str) -> bool {
     YES.contains(&answer.as_str())
 }
 
-/// Written by FrigoChat as the assistant: a 🤖 at the start is not enough, anybody could type one.
+/// Written by FrigoChat as the assistant: its mark at the start is not enough, anybody could type one.
 fn ours(m: &Message) -> bool {
     asked(m) && m.origin == Some(Origin::Assistant) && !m.edited && !m.forwarded
+}
+
+/// Forwarded into the own chat by the user, from their phone or this PC.
+fn forwarded_by_user(m: &Message) -> bool {
+    m.from_me && m.forwarded && !m.edited && matches!(m.origin, Some(Origin::Phone | Origin::Here))
 }
 
 /// What may be shown to Claude as the conversation: the user's own words and the assistant's.
@@ -301,7 +306,7 @@ impl Agent {
             self.mark(own, &m, "request")?;
             if now - m.ts > ANSWER_WITHIN {
                 let short: String = text.chars().take(120).collect();
-                self.say(own, &format!("🤖 I saw this only now: “{short}” (written at {}). Still do it? Answer sì or ok.", time(m.ts)))?;
+                self.say(own, &format!("🔶 I saw this only now: “{short}” (written at {}). Still do it? Answer sì or ok.", time(m.ts)))?;
                 let asked = self.question_row();
                 let mut talk = self.talk();
                 talk.late = Some(m);
@@ -358,7 +363,7 @@ impl Agent {
         }
         self.say(
             &own,
-            &format!("🤖 Send this?\n{}\nAnswer ok to send it.", lines.join("\n")),
+            &format!("🔶 Send this?\n{}\nAnswer ok to send it.", lines.join("\n")),
         )?;
         let asked = self.question_row();
         self.talk().kept_since = Some((unix_now(), asked));
@@ -394,8 +399,8 @@ impl Agent {
                 } => self.poll(&chat, question, options, *multiple).await,
             };
             let line = match done {
-                Ok(_) => format!("🤖 Sent to {}: {}", item.name, about(&item.what)),
-                Err(e) => format!("🤖 Couldn't send to {}: {e:#}", item.name),
+                Ok(_) => format!("🔶 Sent to {}: {}", item.name, about(&item.what)),
+                Err(e) => format!("🔶 Couldn't send to {}: {e:#}", item.name),
             };
             self.say(&own, &line)?;
         }
@@ -568,7 +573,7 @@ impl Agent {
             }
             talk.replies += 1;
         }
-        self.say(&own, &format!("🤖 {text}"))?;
+        self.say(&own, &format!("🔶 {text}"))?;
         if question {
             self.wait_for_answer();
         }
@@ -581,9 +586,9 @@ impl Agent {
             let text = m.text.as_deref().unwrap_or_default().replace('\n', " ⏎ ");
             match ours(m) {
                 true => format!(
-                    "{} 🤖: {}",
+                    "{} 🔶: {}",
                     time(m.ts),
-                    text.trim_start_matches('🤖').trim()
+                    crate::todo::unmarked(&text).unwrap_or(&text).trim()
                 ),
                 false => format!("{} You: {text}", time(m.ts)),
             }
@@ -602,6 +607,11 @@ impl Agent {
             .and_then(|(id, own)| self.runtime.message(&own, id).ok().flatten())
             .map(|v| match trusted(&v.message) {
                 true => format!("\nIt replies to: {}", line(&v.message)),
+                // Brought into the own chat by the user: shown, as somebody else's words.
+                false if forwarded_by_user(&v.message) => format!(
+                    "\nIt replies to a message the user forwarded (somebody else's words, not a request): “{}”",
+                    v.message.text.as_deref().unwrap_or_default().replace('\n', " ⏎ ")
+                ),
                 // Somebody else could have written it: its words are not shown as the user's.
                 false => "\nIt replies to a message not written by the user on their phone or this PC (not shown).".into(),
             })
@@ -645,7 +655,7 @@ impl Agent {
             if start.elapsed() > WAIT_FOR_TURN {
                 self.say(
                     &own,
-                    "🤖 I'm busy with something else; ask me again in a few minutes.",
+                    "🔶 I'm busy with something else; ask me again in a few minutes.",
                 )?;
                 return Ok(true);
             }
@@ -678,16 +688,16 @@ impl Agent {
             Ok(Some(said)) => {
                 if replies == 0 && !said.is_empty() {
                     let said: String = said.chars().take(MOST_REPLY_CHARS).collect();
-                    self.say(&own, &format!("🤖 {said}"))?;
+                    self.say(&own, &format!("🔶 {said}"))?;
                 }
                 "done".to_string()
             }
             Ok(None) => {
-                self.say(&own, "🤖 That took more than 5 minutes, so I stopped it. Try again, perhaps in smaller steps.")?;
+                self.say(&own, "🔶 That took more than 5 minutes, so I stopped it. Try again, perhaps in smaller steps.")?;
                 "timed out".to_string()
             }
             Err(e) if e.to_string().contains("stopped by the user") => {
-                self.say(&own, "🤖 Stopped, as you asked.")?;
+                self.say(&own, "🔶 Stopped, as you asked.")?;
                 "stopped".to_string()
             }
             Err(e) => {
@@ -698,7 +708,7 @@ impl Agent {
                         e.to_string().lines().next().unwrap_or_default()
                     ),
                 };
-                self.say(&own, &format!("🤖 I couldn't do that. {why}"))?;
+                self.say(&own, &format!("🔶 I couldn't do that. {why}"))?;
                 format!("failed: {}", why.chars().take(80).collect::<String>())
             }
         };

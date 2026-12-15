@@ -86,7 +86,7 @@ fn inbox_shows_new_own_chat_messages_and_open_todos() {
 
 #[test]
 fn requests_and_answers_are_left_out() {
-    let app = TestApp::new(vec![mine("1", "@Claude do x", 120), mine("2", "🤖 ok", 60)]);
+    let app = TestApp::new(vec![mine("1", "@Claude do x", 120), mine("2", "🔶 ok", 60)]);
     on(&app);
     assert!(!app.agent.has_new().unwrap());
     assert_eq!(app.agent.inbox().unwrap(), "nothing new");
@@ -425,7 +425,7 @@ async fn the_check_can_ask_once_in_the_own_chat() {
     app.agent.inbox().unwrap();
     app.agent.ask_user("Which Marco, and by when?").unwrap();
     assert!(
-        own_texts(&app).contains(&"🤖 Which Marco, and by when?".to_string()),
+        own_texts(&app).contains(&"🔶 Which Marco, and by when?".to_string()),
         "{:?}",
         own_texts(&app)
     );
@@ -449,12 +449,12 @@ async fn its_questions_are_shown_but_start_nothing() {
     app.agent
         .apply(&format!(r#"{{"batch":{}}}"#, batch(&inbox)))
         .unwrap();
-    store(&app, bot("2", "🤖 Which Marco?", 90));
+    store(&app, bot("2", "🔶 Which Marco?", 90));
     assert!(!app.agent.has_new().unwrap());
     assert_eq!(app.agent.inbox().unwrap(), "nothing new");
     store(&app, mine("3", "quello del calcetto", 60));
     let inbox = app.agent.inbox().unwrap();
-    assert!(inbox.contains("🤖 you asked: Which Marco?"), "{inbox}");
+    assert!(inbox.contains("🔶 you asked: Which Marco?"), "{inbox}");
     assert!(inbox.contains("You: quello del calcetto"), "{inbox}");
 }
 
@@ -463,7 +463,7 @@ fn a_question_cannot_mark_a_todo_done() {
     let app = TestApp::new(vec![mine("1", "buy milk", 120)]);
     on(&app);
     let (id, _) = with_todo(&app, "buy milk");
-    store(&app, bot("2", "🤖 Did you buy the milk?", 90));
+    store(&app, bot("2", "🔶 Did you buy the milk?", 90));
     store(&app, mine("3", "not yet", 60));
     let inbox = app.agent.inbox().unwrap();
     let changes = format!(
@@ -602,7 +602,7 @@ fn due_todo(app: &TestApp, words: &str, due: &str, at: i64) -> i64 {
 fn reminders(app: &TestApp) -> Vec<String> {
     own_texts(app)
         .into_iter()
-        .filter(|t| t.starts_with("🤖 Reminder"))
+        .filter(|t| t.starts_with("🔶 Reminder"))
         .collect()
 }
 
@@ -614,7 +614,7 @@ async fn a_todo_is_reminded_once_when_its_time_comes() {
     assert_eq!(app.agent.remind(local(17, 59)).unwrap(), 0);
     assert_eq!(app.agent.remind(local(18, 0)).unwrap(), 1);
     assert_eq!(app.agent.remind(local(18, 5)).unwrap(), 0);
-    assert_eq!(reminders(&app), ["🤖 Reminder: chiamare Marco, due 18:00"]);
+    assert_eq!(reminders(&app), ["🔶 Reminder: chiamare Marco, due 18:00"]);
 }
 
 #[tokio::test]
@@ -626,7 +626,7 @@ async fn a_day_without_a_time_is_reminded_at_nine() {
     assert_eq!(app.agent.remind(local(9, 0)).unwrap(), 1);
     assert_eq!(
         reminders(&app),
-        ["🤖 Reminder: pagare la bolletta, due today"]
+        ["🔶 Reminder: pagare la bolletta, due today"]
     );
 }
 
@@ -639,7 +639,7 @@ async fn several_due_together_come_in_one_message() {
     assert_eq!(app.agent.remind(local(18, 0)).unwrap(), 2);
     assert_eq!(
         reminders(&app),
-        ["🤖 Reminders:\n• b, due 17:30\n• a, due 18:00"]
+        ["🔶 Reminders:\n• b, due 17:30\n• a, due 18:00"]
     );
 }
 
@@ -721,4 +721,74 @@ fn the_user_sets_changes_and_removes_a_deadline() {
     );
     app.agent.set_todo_due(id, None).unwrap();
     assert_eq!(due(&app), None);
+}
+
+#[tokio::test]
+async fn questions_marked_the_old_way_are_still_its_own() {
+    let app = TestApp::new(vec![mine("1", "chiamare Marco", 120)]);
+    on(&app);
+    let inbox = app.agent.inbox().unwrap();
+    app.agent
+        .apply(&format!(r#"{{"batch":{}}}"#, batch(&inbox)))
+        .unwrap();
+    store(&app, bot("2", "🤖 Which Marco?", 90));
+    assert!(!app.agent.has_new().unwrap());
+    store(&app, mine("3", "quello del calcetto", 60));
+    let inbox = app.agent.inbox().unwrap();
+    assert!(inbox.contains("🔶 you asked: Which Marco?"), "{inbox}");
+}
+
+#[tokio::test]
+async fn the_check_sees_what_a_message_replies_to() {
+    let app = TestApp::new(vec![bot(
+        "1",
+        "🔶 Reminder: chiamare Marco, due 18:00",
+        600,
+    )]);
+    on(&app);
+    store(
+        &app,
+        Message {
+            quoted_id: Some("1".into()),
+            ..mine("2", "fatto", 60)
+        },
+    );
+    store(
+        &app,
+        Message {
+            quoted_id: Some("9".into()),
+            ..mine("3", "anche questo", 30)
+        },
+    );
+    let inbox = app.agent.inbox().unwrap();
+    assert!(
+        inbox.contains("You (replying to 🔶: Reminder: chiamare Marco, due 18:00): fatto"),
+        "{inbox}"
+    );
+    assert!(
+        inbox.contains("You: anche questo"),
+        "a reply to a message not here: {inbox}"
+    );
+}
+
+#[tokio::test]
+async fn the_check_leaves_out_replies_to_other_devices_messages() {
+    let app = TestApp::new(vec![Message {
+        origin: Some(frigo_core::model::Origin::Other),
+        ..mine("1", "planted", 600)
+    }]);
+    on(&app);
+    store(
+        &app,
+        Message {
+            quoted_id: Some("1".into()),
+            ..mine("2", "ok", 60)
+        },
+    );
+    let inbox = app.agent.inbox().unwrap();
+    assert!(!inbox.contains("planted"), "{inbox}");
+    assert!(
+        inbox.contains("You (replying to a message from another device): ok"),
+        "{inbox}"
+    );
 }
