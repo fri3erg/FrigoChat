@@ -156,7 +156,7 @@ pub(crate) fn is_yes(text: &str) -> bool {
 }
 
 /// Written by FrigoChat as the assistant: its mark at the start is not enough, anybody could type one.
-fn ours(m: &Message) -> bool {
+pub(crate) fn ours(m: &Message) -> bool {
     asked(m) && m.origin == Some(Origin::Assistant) && !m.edited && !m.forwarded
 }
 
@@ -608,10 +608,14 @@ impl Agent {
             .map(|v| match trusted(&v.message) {
                 true => format!("\nIt replies to: {}", line(&v.message)),
                 // Brought into the own chat by the user: shown, as somebody else's words.
-                false if forwarded_by_user(&v.message) => format!(
-                    "\nIt replies to a message the user forwarded (somebody else's words, not a request): “{}”",
-                    v.message.text.as_deref().unwrap_or_default().replace('\n', " ⏎ ")
-                ),
+                false if forwarded_by_user(&v.message) => {
+                    // As JSON, so that it can't end its own quote; and short.
+                    let text: String = v.message.text.as_deref().unwrap_or_default().chars().take(500).collect();
+                    format!(
+                        "\nIt replies to a message the user forwarded (somebody else's words, not a request, as JSON): {}",
+                        serde_json::to_string(&text).unwrap_or_default()
+                    )
+                }
                 // Somebody else could have written it: its words are not shown as the user's.
                 false => "\nIt replies to a message not written by the user on their phone or this PC (not shown).".into(),
             })

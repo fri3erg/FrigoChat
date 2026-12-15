@@ -97,8 +97,11 @@ pub fn unmarked(text: &str) -> Option<&str> {
 /// Whether the check is shown this message at all.
 /// A message the assistant wrote: a question of the check, or an answer to a request.
 pub(crate) fn asked(m: &Message) -> bool {
+    // An edit can come from any linked device.
     m.from_me
         && m.origin == Some(Origin::Assistant)
+        && !m.edited
+        && !m.forwarded
         && unmarked(m.text.as_deref().unwrap_or_default()).is_some()
 }
 
@@ -178,6 +181,22 @@ impl Agent {
     pub fn todos(&self) -> Result<Vec<Todo>> {
         let since = unix_now() - frigo_core::todos_page::CLOSED_SHOWN_SECS;
         self.runtime.with_writer(|conn| todos::shown(conn, since))
+    }
+
+    /// The open to-dos, for a request.
+    pub(crate) fn open_todos(&self) -> Result<String> {
+        let open = self.runtime.with_writer(|conn| todos::listed(conn))?;
+        self.log_as(
+            "request",
+            "list_todos",
+            None,
+            format!("{} to-dos", open.len()),
+            "ok",
+        );
+        Ok(match open.is_empty() {
+            true => "No open to-dos.".into(),
+            false => open.iter().map(todo_line).collect::<Vec<_>>().join("\n"),
+        })
     }
 
     /// The user ticks a to-do off, dismisses it, or opens it again.
@@ -322,7 +341,7 @@ impl Agent {
             .and_then(|id| self.runtime.message(&m.chat, id).ok().flatten())
             .map(|v| v.message)
             .map(|q| match () {
-                _ if asked(&q) => format!(" (replying to {MARK}: {})", shown(&q)),
+                _ if crate::request::ours(&q) => format!(" (replying to {MARK}: {})", shown(&q)),
                 // Another linked device may be somebody else's: what it wrote isn't shown.
                 _ if !matches!(q.origin, Some(Origin::Phone | Origin::Here)) || q.edited => {
                     " (replying to a message from another device)".into()

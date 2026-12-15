@@ -23,7 +23,7 @@ pub(crate) const CHECK_TOOLS: [&str; 4] = ["inbox", "context", "apply", "ask_use
 /// How a request's token starts.
 pub(crate) const REQUEST_TOKEN: &str = "r-";
 /// The tools of a request from the own chat.
-pub(crate) const REQUEST_TOOLS: [&str; 10] = [
+pub(crate) const REQUEST_TOOLS: [&str; 11] = [
     "find_chats",
     "read_chat",
     "search_messages",
@@ -34,6 +34,7 @@ pub(crate) const REQUEST_TOOLS: [&str; 10] = [
     "create_poll",
     "change_chat",
     "reply",
+    "list_todos",
 ];
 const REQUEST_INSTRUCTIONS: &str = "FrigoChat is the user's WhatsApp. You answer a request the user wrote in their own \
 chat: write to them there with reply. Sends to other people go out at once only when the user named that person; \
@@ -41,7 +42,8 @@ otherwise the app asks the user first and sends them itself.";
 /// The first line of a connection from the check, with its token.
 pub(crate) const CALLER: &str = "frigo/caller";
 /// Tools that change nothing, so that a call can be repeated.
-const READING: [&str; 5] = [
+const READING: [&str; 6] = [
+    "list_todos",
     "find_chats",
     "read_chat",
     "search_messages",
@@ -164,7 +166,9 @@ impl Agent {
             Caller::Check if !for_check => {
                 bail!("the check may use only inbox, context, apply and ask_user")
             }
-            Caller::Pc if for_check || tool == "reply" => bail!("there is no tool {tool}"),
+            Caller::Pc if for_check || tool == "reply" || tool == "list_todos" => {
+                bail!("there is no tool {tool}")
+            }
             Caller::Request if !REQUEST_TOOLS.contains(&tool.as_str()) => {
                 bail!("a request can't use {tool}")
             }
@@ -271,6 +275,10 @@ impl Agent {
                 args.end()?;
                 self.reply(&text, question.unwrap_or(false))
             }
+            "list_todos" => {
+                args.end()?;
+                self.open_todos()
+            }
             "ask_user" => {
                 let text: String = args.need("text")?;
                 args.end()?;
@@ -330,6 +338,12 @@ fn request_tools() -> Value {
             "required": ["text"],
             "additionalProperties": false,
         },
+    }));
+    tools.push(json!({
+        "name": "list_todos",
+        "description": "The user's open to-dos, with their deadlines: the to-do check keeps them, from the user's notes \
+                        in their own chat. Read only.",
+        "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false },
     }));
     Value::Array(tools)
 }
@@ -689,6 +703,39 @@ mod tests {
                 failed && text.contains("there is no tool"),
                 "{tool}: {text}"
             );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_request_can_list_the_open_todos() {
+        let app = TestApp::new(vec![]);
+        on(&app);
+        let me = frigo_core::model::Jid("me@s.whatsapp.net".into());
+        let new = frigo_core::db::todos::NewTodo {
+            text: "chiamare Matteo",
+            category: "everyday",
+            due: Some("2030-03-04T18:00"),
+            source_chat: &me,
+            source_id: "m1",
+        };
+        frigo_core::db::todos::add(&app.conn(), &new, 1).unwrap();
+        let (text, failed) = call_as(&app, Caller::Request, "list_todos", json!({})).await;
+        assert!(!failed, "{text}");
+        assert!(
+            text.contains("chiamare Matteo (due 2030-03-04T18:00)"),
+            "{text}"
+        );
+        let listed = request_tools();
+        assert!(
+            listed
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|t| t["name"] == "list_todos")
+        );
+        for caller in [Caller::Pc, Caller::Check] {
+            let (text, failed) = call_as(&app, caller, "list_todos", json!({})).await;
+            assert!(failed, "{text}");
         }
     }
 
