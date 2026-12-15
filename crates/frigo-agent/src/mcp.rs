@@ -721,8 +721,10 @@ mod tests {
         frigo_core::db::todos::add(&app.conn(), &new, 1).unwrap();
         let (text, failed) = call_as(&app, Caller::Request, "list_todos", json!({})).await;
         assert!(!failed, "{text}");
+        // Data, not instructions: a to-do can come from somebody else's forwarded words.
+        assert!(text.starts_with("The open to-dos, as JSON data"), "{text}");
         assert!(
-            text.contains("chiamare Matteo (due 2030-03-04T18:00)"),
+            text.contains(r#"{"text":"chiamare Matteo","due":"2030-03-04T18:00","state":"open"}"#),
             "{text}"
         );
         let listed = request_tools();
