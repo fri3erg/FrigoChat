@@ -22,6 +22,18 @@ fn main() {
     if std::env::args().nth(1).as_deref() == Some(agent::MCP) {
         agent::forward();
     }
+    // Run by Claude Code before a request adds a calendar event: exit code 2 refuses it, with the reason.
+    if std::env::args().nth(1).as_deref() == Some(frigo_agent::calendar::GUARD) {
+        let mut call = String::new();
+        let _ = std::io::Read::read_to_string(&mut std::io::stdin(), &mut call);
+        match frigo_agent::calendar::guard(&call) {
+            Ok(()) => std::process::exit(0),
+            Err(why) => {
+                eprint!("{why}");
+                std::process::exit(2);
+            }
+        }
+    }
     let quit = std::env::args().any(|a| a == desktop::QUIT);
     tauri::Builder::default()
         // First, so that a second copy ends before it does anything.

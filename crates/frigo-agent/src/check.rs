@@ -109,6 +109,13 @@ pub fn request_command(claude: &Path, folder: &Path) -> tokio::process::Command 
     )
 }
 
+/// Claude Code's settings: FrigoChat itself checks each event before Claude adds it.
+fn guarded(mcp: &Path) -> serde_json::Value {
+    let guard = format!("\"{}\" {}", mcp.display(), crate::calendar::GUARD);
+    serde_json::json!({ "hooks": { "PreToolUse": [{ "matcher": crate::calendar::CREATE,
+        "hooks": [{ "type": "command", "command": guard }] }] } })
+}
+
 /// `strict`: none of the apps the user connected to Claude. Without it they load, but the permission mode refuses every
 /// tool that isn't allowed.
 fn claude_command(
@@ -126,6 +133,8 @@ fn claude_command(
     command
         .arg("--mcp-config")
         .arg(folder.join("mcp.json"))
+        .arg("--settings")
+        .arg(folder.join("settings.json"))
         .arg("--allowedTools")
         .args(allowed)
         .args([
@@ -238,6 +247,7 @@ impl Agent {
         let servers = serde_json::json!({ "mcpServers": { "frigo": {
             "command": mcp, "args": ["mcp"], "env": { "FRIGO_TOKEN": token } } } });
         std::fs::write(&config, servers.to_string())?;
+        std::fs::write(folder.join("settings.json"), guarded(mcp).to_string())?;
         let ran = async {
             let mut child = build(claude, folder)
                 .stdin(Stdio::piped())
@@ -366,6 +376,20 @@ mod tests {
     }
 
     #[test]
+    fn frigochat_checks_each_event_first() {
+        let settings = guarded(Path::new(r"C:\Program Files\FrigoChat\frigochat.exe"));
+        let hook = &settings["hooks"]["PreToolUse"][0];
+        assert_eq!(
+            hook["matcher"],
+            "mcp__claude_ai_Google_Calendar__create_event"
+        );
+        assert_eq!(
+            hook["hooks"][0]["command"],
+            r#""C:\Program Files\FrigoChat\frigochat.exe" calendar-guard"#
+        );
+    }
+
+    #[test]
     fn the_check_gets_no_connected_apps() {
         let command = command(Path::new(r"C:\claude.exe"), Path::new(r"C:\check"));
         let args: Vec<String> = command
@@ -434,6 +458,8 @@ mod tests {
             "--strict-mcp-config",
             "--mcp-config",
             r"C:\check\mcp.json",
+            "--settings",
+            r"C:\check\settings.json",
             "--allowedTools",
             "mcp__frigo__inbox",
             "mcp__frigo__context",

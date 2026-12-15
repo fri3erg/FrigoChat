@@ -2,6 +2,7 @@
 //! assistant following its instructions.
 
 mod act;
+pub mod calendar;
 pub mod check;
 pub mod connect;
 mod mcp;
