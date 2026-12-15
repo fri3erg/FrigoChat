@@ -128,10 +128,13 @@ pin message, create poll, forward … maybe like rightclicking", and accepted th
 
 ### Task 6: Install and check
 
-- [ ] Whole suite once; build and install with `.superpowers/release.sh`.
-- [ ] Live, in the own chat only: copy, pin and unpin, a poll with a vote, delete for everybody of a test message.
+- [x] Whole suite once; build and install with `.superpowers/release.sh`.
+- [x] Live, in the own chat only: copy, pin and unpin, a poll with a vote, delete for everybody of a test message.
   Forward one of those to the own chat. Nothing goes to anybody else.
-- [ ] Commit `docs: message actions verified`.
+  Verified on 15 December 2026: the user did each action in the window and said they work. The database showed the
+  deleted message stored as deleted, one vote on the own chat's test poll, and no pin left after unpinning. Sending, the
+  poll and the forward had been done earlier the same day through the assistant tools.
+- [x] Commit `docs: message actions verified`.
 
 ### Task 5b: Tags (added by the user on 14 December 2026: "also tags")
 
