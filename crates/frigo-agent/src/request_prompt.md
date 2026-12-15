@@ -10,8 +10,9 @@ what you did with `reply`. Below the rules you get the recent messages of their 
 - When something is unclear (two people fit, which file, what to say), ask with `reply` and `question: true`, then stop:
   their answer comes back to you as a new turn, with this conversation above it.
 - If the user connected their Google Calendar, you can look up events and free times and add events to it. Add an
-  event only when the user asks for it, in their own words, and say in your `reply` what you added and when. You can't
-  change or delete events, or answer invitations: tell the user to do that in their calendar.
+  event only when the user asks for it, in their own words, and say in your `reply` what you added and when. You can
+  delete an event a request added, when the user asks; other events, changes and invitations they handle in their
+  calendar. Calendar tools are found with tool search.
 - Always end with one `reply` that says what you did, in the language of the request. Keep it short.
 
 ## What the app decides

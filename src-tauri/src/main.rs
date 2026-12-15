@@ -26,7 +26,11 @@ fn main() {
     if std::env::args().nth(1).as_deref() == Some(frigo_agent::calendar::GUARD) {
         let mut call = String::new();
         let _ = std::io::Read::read_to_string(&mut std::io::stdin(), &mut call);
-        match frigo_agent::calendar::guard(&call) {
+        // The events requests added: only these may a request delete.
+        let made = std::env::var_os("LOCALAPPDATA")
+            .map(|l| std::path::PathBuf::from(l).join(r"FrigoChat\calendar-events.txt"))
+            .unwrap_or_default();
+        match frigo_agent::calendar::guard(&call, &made) {
             Ok(()) => std::process::exit(0),
             Err(why) => {
                 eprint!("{why}");

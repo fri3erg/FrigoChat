@@ -80,15 +80,16 @@ pub fn command(claude: &Path, folder: &Path) -> tokio::process::Command {
     claude_command(claude, folder, "haiku", allowed, true)
 }
 
-/// The Google Calendar tools a request may use: looking up and adding events. Changing or deleting them, and answering
-/// invitations (which writes to other people), stay refused.
-const CALENDAR_TOOLS: [&str; 6] = [
+/// The Google Calendar tools a request may use: looking up events, adding them, and deleting those a request added (the
+/// guard sees to that). Changing them and answering invitations (which writes to other people) stay refused.
+const CALENDAR_TOOLS: [&str; 7] = [
     "list_calendars",
     "list_events",
     "get_event",
     "search_events",
     "suggest_time",
     "create_event",
+    "delete_event",
 ];
 
 /// For a request from the own chat: a stronger model, the request tools, and the user's calendar if they connected it
@@ -104,16 +105,22 @@ pub fn request_command(claude: &Path, folder: &Path) -> tokio::process::Command 
         claude,
         folder,
         "sonnet",
-        frigo.chain(calendar).collect(),
+        frigo
+            .chain(calendar)
+            .chain(std::iter::once("ToolSearch".to_string()))
+            .collect(),
         false,
     )
 }
 
 /// Claude Code's settings: FrigoChat itself checks each event before Claude adds it.
 fn guarded(mcp: &Path) -> serde_json::Value {
-    let guard = format!("\"{}\" {}", mcp.display(), crate::calendar::GUARD);
-    serde_json::json!({ "hooks": { "PreToolUse": [{ "matcher": crate::calendar::CREATE,
-        "hooks": [{ "type": "command", "command": guard }] }] } })
+    use crate::calendar::{CREATE, DELETE, GUARD};
+    let hook = serde_json::json!([{ "type": "command", "command": format!("\"{}\" {GUARD}", mcp.display()) }]);
+    serde_json::json!({ "hooks": {
+        "PreToolUse": [{ "matcher": format!("{CREATE}|{DELETE}"), "hooks": hook }],
+        "PostToolUse": [{ "matcher": CREATE, "hooks": hook }],
+    } })
 }
 
 /// FrigoChat's own Claude login, next to the folders it runs Claude in, if the user logged in there: their Claude
@@ -133,7 +140,9 @@ fn claude_command(
     strict: bool,
 ) -> tokio::process::Command {
     let mut command = tokio::process::Command::new(claude);
-    command.args(["-p", "--model", model, "--tools", ""]);
+    // With the user's apps, tool search: only their tools' names load, and Claude looks up the ones it needs.
+    let tools = if strict { "" } else { "ToolSearch" };
+    command.args(["-p", "--model", model, "--tools", tools]);
     if strict {
         command.arg("--strict-mcp-config");
     }
@@ -353,10 +362,12 @@ mod tests {
             .take_while(|a| a.starts_with("mcp__"))
             .map(String::as_str)
             .collect();
-        assert_eq!(allowed.len(), 16);
+        assert_eq!(allowed.len(), 17);
         assert!(allowed.contains(&"mcp__frigo__reply") && !allowed.contains(&"mcp__frigo__draft"));
-        assert!(args.windows(2).any(|w| w == ["--tools", ""]));
-        // The calendar: looking up and adding, nothing else.
+        // Only tool search: without it every connected app's tools load in full, and with many apps that is too long.
+        assert!(args.windows(2).any(|w| w == ["--tools", "ToolSearch"]));
+        assert!(args.iter().any(|a| a == "ToolSearch"));
+        // The calendar: looking up, adding, and deleting what a request added (the guard sees to that).
         let calendar = "mcp__claude_ai_Google_Calendar__";
         for tool in [
             "list_calendars",
@@ -365,13 +376,14 @@ mod tests {
             "search_events",
             "suggest_time",
             "create_event",
+            "delete_event",
         ] {
             assert!(
                 allowed.contains(&format!("{calendar}{tool}").as_str()),
                 "{tool}"
             );
         }
-        for tool in ["update_event", "delete_event", "respond_to_event"] {
+        for tool in ["update_event", "respond_to_event"] {
             assert!(
                 !allowed.contains(&format!("{calendar}{tool}").as_str()),
                 "{tool}"
@@ -388,15 +400,20 @@ mod tests {
     #[test]
     fn frigochat_checks_each_event_first() {
         let settings = guarded(Path::new(r"C:\Program Files\FrigoChat\frigochat.exe"));
-        let hook = &settings["hooks"]["PreToolUse"][0];
+        let command = r#""C:\Program Files\FrigoChat\frigochat.exe" calendar-guard"#;
+        let before = &settings["hooks"]["PreToolUse"][0];
         assert_eq!(
-            hook["matcher"],
+            before["matcher"],
+            "mcp__claude_ai_Google_Calendar__create_event|mcp__claude_ai_Google_Calendar__delete_event"
+        );
+        assert_eq!(before["hooks"][0]["command"], command);
+        // And after an event is added, so that its id is noted.
+        let after = &settings["hooks"]["PostToolUse"][0];
+        assert_eq!(
+            after["matcher"],
             "mcp__claude_ai_Google_Calendar__create_event"
         );
-        assert_eq!(
-            hook["hooks"][0]["command"],
-            r#""C:\Program Files\FrigoChat\frigochat.exe" calendar-guard"#
-        );
+        assert_eq!(after["hooks"][0]["command"], command);
     }
 
     #[test]
@@ -440,6 +457,7 @@ mod tests {
             .collect();
         assert!(args.iter().any(|a| a == "--strict-mcp-config"));
         assert!(!args.iter().any(|a| a.contains("Calendar")));
+        assert!(args.windows(2).any(|w| w == ["--tools", ""]));
     }
 
     #[test]
