@@ -359,6 +359,19 @@ pub async fn set_todo_state(
     Ok(())
 }
 
+/// The user sets a to-do's deadline, or removes it with none.
+#[tauri::command]
+pub async fn set_todo_due(
+    app: tauri::AppHandle,
+    agent: State<'_, Arc<Agent>>,
+    id: i64,
+    due: Option<String>,
+) -> Answer<()> {
+    answer(agent.set_todo_due(id, due.as_deref()))?;
+    let _ = tauri::Emitter::emit(&app, agent::TODOS_EVENT, ());
+    Ok(())
+}
+
 /// Whether Claude is working on a request or the check right now.
 #[tauri::command]
 pub fn claude_running(agent: State<'_, Arc<Agent>>) -> bool {

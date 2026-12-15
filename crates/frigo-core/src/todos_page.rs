@@ -239,6 +239,7 @@ mod tests {
             evidence: evidence.map(Into::into),
             created: 1_797_260_000,
             changed: 1_797_268_000,
+            reminded: None,
         }
     }
 

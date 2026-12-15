@@ -166,6 +166,8 @@ export const claudeRunning = () => invoke<boolean>('claude_running')
 export const stopClaude = () => invoke<void>('stop_claude')
 export const listTodos = () => invoke<Todos>('list_todos')
 export const setTodoState = (id: number, state: 'open' | 'done' | 'dismissed') => invoke<void>('set_todo_state', { id, state })
+/** `YYYY-MM-DD` or `YYYY-MM-DDTHH:MM`; null removes it. */
+export const setTodoDue = (id: number, due: string | null) => invoke<void>('set_todo_due', { id, due })
 /** Answers with what the check said, or "nothing new". */
 export const checkNow = () => invoke<string>('check_now')
 export const onTodosChanged = (changed: () => void) => listen('todos_changed', () => changed())

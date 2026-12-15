@@ -76,34 +76,58 @@ pub fn due_now(last: Option<i64>, every: Every, running: bool) -> bool {
 /// Claude Code with only the check's tools, none of the user's settings, and their subscription.
 pub fn command(claude: &Path, folder: &Path) -> tokio::process::Command {
     let tools = ["inbox", "context", "apply", "ask_user"];
-    claude_command(claude, folder, "haiku", &tools)
+    let allowed = tools.iter().map(|t| format!("mcp__frigo__{t}")).collect();
+    claude_command(claude, folder, "haiku", allowed, true)
 }
 
-/// For a request from the own chat: a stronger model, and the request tools.
+/// The Google Calendar tools a request may use: looking up and adding events. Changing or deleting them, and answering
+/// invitations (which writes to other people), stay refused.
+const CALENDAR_TOOLS: [&str; 6] = [
+    "list_calendars",
+    "list_events",
+    "get_event",
+    "search_events",
+    "suggest_time",
+    "create_event",
+];
+
+/// For a request from the own chat: a stronger model, the request tools, and the user's calendar if they connected it
+/// to Claude.
 pub fn request_command(claude: &Path, folder: &Path) -> tokio::process::Command {
-    claude_command(claude, folder, "sonnet", &crate::mcp::REQUEST_TOOLS)
+    let frigo = crate::mcp::REQUEST_TOOLS
+        .iter()
+        .map(|t| format!("mcp__frigo__{t}"));
+    let calendar = CALENDAR_TOOLS
+        .iter()
+        .map(|t| format!("mcp__claude_ai_Google_Calendar__{t}"));
+    claude_command(
+        claude,
+        folder,
+        "sonnet",
+        frigo.chain(calendar).collect(),
+        false,
+    )
 }
 
+/// `strict`: none of the apps the user connected to Claude. Without it they load, but the permission mode refuses every
+/// tool that isn't allowed.
 fn claude_command(
     claude: &Path,
     folder: &Path,
     model: &str,
-    tools: &[&str],
+    allowed: Vec<String>,
+    strict: bool,
 ) -> tokio::process::Command {
     let mut command = tokio::process::Command::new(claude);
+    command.args(["-p", "--model", model, "--tools", ""]);
+    if strict {
+        command.arg("--strict-mcp-config");
+    }
     command
-        .args([
-            "-p",
-            "--model",
-            model,
-            "--tools",
-            "",
-            "--strict-mcp-config",
-            "--mcp-config",
-        ])
+        .arg("--mcp-config")
         .arg(folder.join("mcp.json"))
         .arg("--allowedTools")
-        .args(tools.iter().map(|t| format!("mcp__frigo__{t}")))
+        .args(allowed)
         .args([
             "--setting-sources",
             "",
@@ -309,9 +333,48 @@ mod tests {
             .take_while(|a| a.starts_with("mcp__"))
             .map(String::as_str)
             .collect();
-        assert_eq!(allowed.len(), 10);
+        assert_eq!(allowed.len(), 16);
         assert!(allowed.contains(&"mcp__frigo__reply") && !allowed.contains(&"mcp__frigo__draft"));
         assert!(args.windows(2).any(|w| w == ["--tools", ""]));
+        // The calendar: looking up and adding, nothing else.
+        let calendar = "mcp__claude_ai_Google_Calendar__";
+        for tool in [
+            "list_calendars",
+            "list_events",
+            "get_event",
+            "search_events",
+            "suggest_time",
+            "create_event",
+        ] {
+            assert!(
+                allowed.contains(&format!("{calendar}{tool}").as_str()),
+                "{tool}"
+            );
+        }
+        for tool in ["update_event", "delete_event", "respond_to_event"] {
+            assert!(
+                !allowed.contains(&format!("{calendar}{tool}").as_str()),
+                "{tool}"
+            );
+        }
+        // The user's connected apps load, so that the calendar does; the permission mode refuses the rest.
+        assert!(!args.iter().any(|a| a == "--strict-mcp-config"));
+        assert!(
+            args.windows(2)
+                .any(|w| w == ["--permission-mode", "dontAsk"])
+        );
+    }
+
+    #[test]
+    fn the_check_gets_no_connected_apps() {
+        let command = command(Path::new(r"C:\claude.exe"), Path::new(r"C:\check"));
+        let args: Vec<String> = command
+            .as_std()
+            .get_args()
+            .map(|a| a.to_string_lossy().into())
+            .collect();
+        assert!(args.iter().any(|a| a == "--strict-mcp-config"));
+        assert!(!args.iter().any(|a| a.contains("Calendar")));
     }
 
     #[test]

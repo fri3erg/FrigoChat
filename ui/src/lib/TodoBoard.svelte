@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte'
-  import { checkNow, listTodos, onTodosChanged, setTodoState, type Todo, type Todos } from './api'
+  import { checkNow, listTodos, onTodosChanged, setTodoDue, setTodoState, type Todo, type Todos } from './api'
   import { attempt, session } from './session.svelte'
 
   const CATEGORIES = [
@@ -13,6 +13,10 @@
   let got = $state.raw<Todos | null>(null)
   let checking = $state(false)
   let now = $state(Date.now())
+  /** The to-do whose deadline is being set, and what is typed so far. */
+  let editing = $state<number | null>(null)
+  let day = $state('')
+  let time = $state('')
 
   const todos = $derived(got?.todos ?? [])
   const open = $derived(todos.filter((t) => t.state === 'open'))
@@ -42,6 +46,17 @@
 
   async function set(todo: Todo, state: 'open' | 'done' | 'dismissed') {
     await attempt('Could not change the to-do', () => setTodoState(todo.id, state))
+    await refresh()
+  }
+
+  function editDue(todo: Todo) {
+    editing = todo.id
+    ;[day, time] = todo.due ? [todo.due.split('T')[0], todo.due.split('T')[1] ?? ''] : [new Date(now).toLocaleDateString('sv'), '']
+  }
+
+  async function saveDue(todo: Todo, due: string | null) {
+    await attempt('Could not change the deadline', () => setTodoDue(todo.id, due))
+    editing = null
     await refresh()
   }
 
@@ -126,11 +141,21 @@
                 {#if todo.state === 'dismissed'}<span>Dismissed {at(todo.changed)}</span>{/if}
               </div>
               {#if todo.state === 'probably_done'}<p class="evidence">Probably done: {todo.evidence}</p>{/if}
+              {#if editing === todo.id}
+                <form class="due" onsubmit={(e) => (e.preventDefault(), saveDue(todo, time ? `${day}T${time}` : day))}>
+                  <label>Deadline <input type="date" bind:value={day} required /></label>
+                  <label>Time <input type="time" bind:value={time} /></label>
+                  <button class="save" disabled={!day}>Save</button>
+                  {#if todo.due}<button type="button" onclick={() => saveDue(todo, null)}>Remove</button>{/if}
+                  <button type="button" onclick={() => (editing = null)}>Cancel</button>
+                </form>
+              {/if}
               <div class="acts">
                 {#if closed}
                   <button onclick={() => set(todo, 'open')}>Reopen</button>
                 {:else}
                   <button onclick={() => set(todo, 'done')}>Done</button>
+                  <button onclick={() => editDue(todo)}>Deadline</button>
                   {#if todo.state === 'probably_done'}
                     <button onclick={() => set(todo, 'open')}>Not done</button>
                   {:else}
@@ -258,6 +283,40 @@
     font-weight: 600;
   }
   .acts button:hover {
+    background: var(--open);
+  }
+  .due {
+    grid-column: 1;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 12px;
+    margin-top: 6px;
+    font-size: 14px;
+  }
+  .due label {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    color: var(--quiet);
+  }
+  .due input {
+    padding: 5px 8px;
+    border: 1px solid var(--shelf);
+    border-radius: 8px;
+    background: var(--door);
+    color: var(--ink);
+  }
+  .due button {
+    padding: 5px 12px;
+    border-radius: 8px;
+    color: var(--green-ink);
+    font-weight: 600;
+  }
+  .due button:hover {
+    background: var(--open);
+  }
+  .due .save {
     background: var(--open);
   }
   li.probably_done {

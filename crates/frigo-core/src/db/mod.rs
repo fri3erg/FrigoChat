@@ -30,6 +30,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("v8_actions.sql"),
     include_str!("v9_todos.sql"),
     include_str!("v10_origin.sql"),
+    include_str!("v11_reminders.sql"),
 ];
 
 /// Opens the database, creating or upgrading the schema as needed.
@@ -125,13 +126,13 @@ mod tests {
     }
 
     #[test]
-    fn the_schema_is_version_10() {
+    fn the_schema_is_version_11() {
         let dir = tempfile::tempdir().unwrap();
         let conn = open(&dir.path().join("v.db")).unwrap();
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 10);
+        assert_eq!(version, 11);
     }
 
     #[test]

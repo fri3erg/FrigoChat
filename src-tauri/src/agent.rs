@@ -206,6 +206,10 @@ fn schedule(app: AppHandle, agent: Arc<Agent>) {
         let mut every = tokio::time::interval(Duration::from_secs(60));
         loop {
             every.tick().await;
+            // Only on the PC that runs the check, like the check.
+            if let Err(e) = agent.remind(frigo_core::unix_now()) {
+                tracing::warn!("reminding of to-dos failed: {e:#}");
+            }
             let Ok(settings) = agent.settings() else {
                 continue;
             };

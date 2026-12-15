@@ -47,6 +47,9 @@ pub struct Todo {
     pub created: i64,
     /// When it was last changed: for a closed one, when it was closed.
     pub changed: i64,
+    /// The due time a reminder was sent for.
+    #[serde(skip)]
+    pub reminded: Option<String>,
 }
 
 pub struct NewTodo<'a> {
@@ -57,7 +60,10 @@ pub struct NewTodo<'a> {
     pub source_id: &'a str,
 }
 
-const COLUMNS: &str = "id, text, category, due, state, evidence, created, changed";
+const COLUMNS: &str = "id, text, category, due, state, evidence, created, changed, reminded";
+/// Soonest due first, a day without a time at the end of that day; then those without one, oldest first.
+const BY_DUE: &str =
+    "due IS NULL, CASE WHEN length(due) = 10 THEN due || 'T23:59' ELSE due END, created, id";
 
 fn todo(r: &Row) -> rusqlite::Result<Todo> {
     let state: String = r.get(4)?;
@@ -72,6 +78,7 @@ fn todo(r: &Row) -> rusqlite::Result<Todo> {
         evidence: r.get(5)?,
         created: r.get(6)?,
         changed: r.get(7)?,
+        reminded: r.get(8)?,
     })
 }
 
@@ -122,7 +129,7 @@ pub fn listed(conn: &Connection) -> Result<Vec<Todo>> {
     Ok(conn
         .prepare_cached(&format!(
             "SELECT {COLUMNS} FROM todos WHERE state IN ('open', 'probably_done')
-             ORDER BY due IS NULL, due, created, id"
+             ORDER BY {BY_DUE}"
         ))?
         .query_map([], todo)?
         .collect::<rusqlite::Result<_>>()?)
@@ -133,10 +140,16 @@ pub fn shown(conn: &Connection, since: i64) -> Result<Vec<Todo>> {
     Ok(conn
         .prepare_cached(&format!(
             "SELECT {COLUMNS} FROM todos WHERE state IN ('open', 'probably_done') OR changed >= ?1
-             ORDER BY due IS NULL, due, created, id"
+             ORDER BY {BY_DUE}"
         ))?
         .query_map([since], todo)?
         .collect::<rusqlite::Result<_>>()?)
+}
+
+/// Notes that a reminder was sent for this due time. Not a change the user made.
+pub fn set_reminded(conn: &Connection, id: i64, due: &str) -> Result<()> {
+    conn.execute("UPDATE todos SET reminded = ?2 WHERE id = ?1", (id, due))?;
+    Ok(())
 }
 
 pub fn get(conn: &Connection, id: i64) -> Result<Option<Todo>> {
@@ -220,6 +233,40 @@ mod tests {
         add(&conn, &new(&me, "soon", Some("2026-12-15T10:00"), "m2"), 20).unwrap();
         let texts: Vec<_> = listed(&conn).unwrap().into_iter().map(|t| t.text).collect();
         assert_eq!(texts, ["soon", "later"]);
+    }
+
+    #[test]
+    fn a_day_without_a_time_comes_after_that_days_times() {
+        let (_d, conn) = db();
+        let me = Jid("me@s.whatsapp.net".into());
+        add(&conn, &new(&me, "by tonight", Some("2026-12-15"), "m1"), 10).unwrap();
+        add(
+            &conn,
+            &new(&me, "at ten", Some("2026-12-15T10:00"), "m2"),
+            20,
+        )
+        .unwrap();
+        add(
+            &conn,
+            &new(&me, "yesterday", Some("2026-12-14T23:00"), "m3"),
+            30,
+        )
+        .unwrap();
+        let texts: Vec<_> = listed(&conn).unwrap().into_iter().map(|t| t.text).collect();
+        assert_eq!(texts, ["yesterday", "at ten", "by tonight"]);
+    }
+
+    #[test]
+    fn the_reminded_due_time_is_kept() {
+        let (_d, conn) = db();
+        let me = Jid("me@s.whatsapp.net".into());
+        let a = add(&conn, &new(&me, "a", Some("2026-12-15"), "m1"), 10)
+            .unwrap()
+            .unwrap();
+        assert_eq!(get(&conn, a).unwrap().unwrap().reminded, None);
+        set_reminded(&conn, a, "2026-12-15").unwrap();
+        let t = get(&conn, a).unwrap().unwrap();
+        assert_eq!((t.reminded.as_deref(), t.changed), (Some("2026-12-15"), 10));
     }
 
     #[test]

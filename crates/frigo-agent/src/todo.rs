@@ -187,6 +187,17 @@ impl Agent {
         Ok(())
     }
 
+    /// The user sets a to-do's deadline, `YYYY-MM-DD` or `YYYY-MM-DDTHH:MM`, or removes it.
+    pub fn set_todo_due(&self, id: i64, due: Option<&str>) -> Result<()> {
+        due.map(valid_due).transpose()?;
+        self.runtime.with_writer(|conn| {
+            todos::get(conn, id)?.with_context(|| format!("no to-do t{id}"))?;
+            todos::update(conn, id, None, None, Some(due), unix_now())
+        })?;
+        self.write_page();
+        Ok(())
+    }
+
     /// The number of the last batch saved with `apply`.
     pub(crate) fn applied_batch(&self) -> Result<u64> {
         self.runtime.with_writer(|conn| {

@@ -577,3 +577,148 @@ fn the_check_ignores_other_devices() {
     on(&app);
     assert_eq!(app.agent.inbox().unwrap(), "nothing new");
 }
+
+/// A local time on a fixed day, as a unix time.
+fn local(h: u32, m: u32) -> i64 {
+    use chrono::TimeZone;
+    chrono::Local
+        .with_ymd_and_hms(2030, 3, 4, h, m, 0)
+        .unwrap()
+        .timestamp()
+}
+
+fn due_todo(app: &TestApp, words: &str, due: &str, at: i64) -> i64 {
+    let me = frigo_core::model::Jid(ME.into());
+    let new = todos::NewTodo {
+        text: words,
+        category: "everyday",
+        due: Some(due),
+        source_chat: &me,
+        source_id: words,
+    };
+    todos::add(&app.conn(), &new, at).unwrap().unwrap()
+}
+
+fn reminders(app: &TestApp) -> Vec<String> {
+    own_texts(app)
+        .into_iter()
+        .filter(|t| t.starts_with("🤖 Reminder"))
+        .collect()
+}
+
+#[tokio::test]
+async fn a_todo_is_reminded_once_when_its_time_comes() {
+    let app = TestApp::new(vec![]);
+    on(&app);
+    due_todo(&app, "chiamare Marco", "2030-03-04T18:00", local(10, 0));
+    assert_eq!(app.agent.remind(local(17, 59)).unwrap(), 0);
+    assert_eq!(app.agent.remind(local(18, 0)).unwrap(), 1);
+    assert_eq!(app.agent.remind(local(18, 5)).unwrap(), 0);
+    assert_eq!(reminders(&app), ["🤖 Reminder: chiamare Marco, due 18:00"]);
+}
+
+#[tokio::test]
+async fn a_day_without_a_time_is_reminded_at_nine() {
+    let app = TestApp::new(vec![]);
+    on(&app);
+    due_todo(&app, "pagare la bolletta", "2030-03-04", local(7, 0));
+    assert_eq!(app.agent.remind(local(8, 59)).unwrap(), 0);
+    assert_eq!(app.agent.remind(local(9, 0)).unwrap(), 1);
+    assert_eq!(
+        reminders(&app),
+        ["🤖 Reminder: pagare la bolletta, due today"]
+    );
+}
+
+#[tokio::test]
+async fn several_due_together_come_in_one_message() {
+    let app = TestApp::new(vec![]);
+    on(&app);
+    due_todo(&app, "a", "2030-03-04T18:00", local(10, 0));
+    due_todo(&app, "b", "2030-03-04T17:30", local(10, 0));
+    assert_eq!(app.agent.remind(local(18, 0)).unwrap(), 2);
+    assert_eq!(
+        reminders(&app),
+        ["🤖 Reminders:\n• b, due 17:30\n• a, due 18:00"]
+    );
+}
+
+#[tokio::test]
+async fn moving_the_deadline_reminds_again() {
+    let app = TestApp::new(vec![]);
+    on(&app);
+    let id = due_todo(&app, "a", "2030-03-04T18:00", local(10, 0));
+    assert_eq!(app.agent.remind(local(18, 0)).unwrap(), 1);
+    todos::update(
+        &app.conn(),
+        id,
+        None,
+        None,
+        Some(Some("2030-03-04T20:00")),
+        local(18, 1),
+    )
+    .unwrap();
+    assert_eq!(app.agent.remind(local(19, 0)).unwrap(), 0);
+    assert_eq!(app.agent.remind(local(20, 0)).unwrap(), 1);
+}
+
+#[tokio::test]
+async fn no_reminder_for_closed_long_gone_or_set_too_late() {
+    let app = TestApp::new(vec![]);
+    on(&app);
+    let done = due_todo(&app, "done", "2030-03-04T09:30", local(7, 0));
+    todos::set_state(&app.conn(), done, State::Done, None, local(8, 0)).unwrap();
+    // The PC was off: a reminder more than half a day late is no use.
+    due_todo(&app, "yesterday", "2030-03-03T18:00", local(7, 0) - 86_400);
+    // Written after its time: the user knows.
+    due_todo(&app, "this morning", "2030-03-04T08:00", local(9, 0));
+    assert_eq!(app.agent.remind(local(10, 0)).unwrap(), 0);
+    assert_eq!(app.agent.remind(local(11, 0)).unwrap(), 0);
+    assert!(reminders(&app).is_empty());
+}
+
+#[tokio::test]
+async fn only_the_main_pc_reminds() {
+    let app = TestApp::new(vec![]);
+    app.agent
+        .set_settings(crate::Settings {
+            enabled: true,
+            here: false,
+            ..Default::default()
+        })
+        .unwrap();
+    due_todo(&app, "a", "2030-03-04T18:00", local(10, 0));
+    assert_eq!(app.agent.remind(local(18, 0)).unwrap(), 0);
+    assert!(reminders(&app).is_empty());
+}
+
+#[tokio::test]
+async fn the_check_leaves_reminders_out() {
+    let app = TestApp::new(vec![]);
+    on(&app);
+    due_todo(&app, "a", "2030-03-04T18:00", local(10, 0));
+    app.agent.remind(local(18, 0)).unwrap();
+    assert!(!app.agent.has_new().unwrap());
+}
+
+#[test]
+fn the_user_sets_changes_and_removes_a_deadline() {
+    let app = TestApp::new(vec![mine("1", "buy milk", 120)]);
+    on(&app);
+    let (id, _) = with_todo(&app, "buy milk");
+    let due = |app: &TestApp| todos::get(&app.conn(), id).unwrap().unwrap().due;
+    app.agent
+        .set_todo_due(id, Some("2030-03-04T18:00"))
+        .unwrap();
+    assert_eq!(due(&app).as_deref(), Some("2030-03-04T18:00"));
+    app.agent.set_todo_due(id, Some("2030-03-05")).unwrap();
+    assert_eq!(due(&app).as_deref(), Some("2030-03-05"));
+    assert!(app.agent.set_todo_due(id, Some("tomorrow")).is_err());
+    assert!(
+        app.agent
+            .set_todo_due(id + 100, Some("2030-03-05"))
+            .is_err()
+    );
+    app.agent.set_todo_due(id, None).unwrap();
+    assert_eq!(due(&app), None);
+}

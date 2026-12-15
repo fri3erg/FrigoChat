@@ -64,6 +64,7 @@ fn main() {
             commands::stop_claude,
             commands::list_todos,
             commands::set_todo_state,
+            commands::set_todo_due,
             commands::get_status,
             commands::reconnect,
             commands::logout,

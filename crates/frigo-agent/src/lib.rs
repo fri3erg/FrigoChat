@@ -8,6 +8,7 @@ mod mcp;
 pub mod pipe;
 mod read;
 mod refs;
+mod remind;
 mod request;
 #[cfg(test)]
 mod request_tests;
