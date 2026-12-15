@@ -293,8 +293,19 @@ pub fn copy_for_assistants() -> Result<PathBuf> {
         std::fs::create_dir_all(copy.parent().context("no folder")?)?;
         // A program that is running can't be replaced, but it can be renamed: assistants using the old one keep it,
         // and the next ones start the new one.
-        let aside = copy.with_extension("old.exe");
-        let _ = std::fs::remove_file(&aside);
+        let folder = copy.parent().context("no folder")?;
+        // Copies moved aside by earlier updates, once nothing uses them any more.
+        for old in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+            if old
+                .file_name()
+                .to_string_lossy()
+                .starts_with("frigochat-mcp.old")
+            {
+                let _ = std::fs::remove_file(old.path());
+            }
+        }
+        // Its own name each time: an earlier one may still be in use or locked.
+        let aside = folder.join(format!("frigochat-mcp.old-{}.exe", frigo_core::unix_now()));
         let copied = std::fs::copy(&this, &copy).or_else(|_| {
             std::fs::rename(&copy, &aside)?;
             std::fs::copy(&this, &copy)
