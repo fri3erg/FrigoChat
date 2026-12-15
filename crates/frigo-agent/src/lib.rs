@@ -8,6 +8,9 @@ mod mcp;
 pub mod pipe;
 mod read;
 mod refs;
+mod request;
+#[cfg(test)]
+mod request_tests;
 mod show;
 #[cfg(test)]
 mod testing;
@@ -82,6 +85,8 @@ pub struct Agent {
     most_bytes: u64,
     /// The batch the check was shown last, and the place in the own chat it ends at.
     pending: std::sync::Mutex<Option<(u64, (i64, i64))>>,
+    /// Where the conversation in the own chat stands.
+    talk: std::sync::Mutex<request::Talk>,
     /// The batch the check last wrote to the user about.
     asked: std::sync::Mutex<Option<u64>>,
     todos_page: PathBuf,
@@ -109,6 +114,7 @@ impl Agent {
             most_bytes: 100_000_000,
             pending: std::sync::Mutex::default(),
             asked: std::sync::Mutex::default(),
+            talk: std::sync::Mutex::default(),
             check_token: std::sync::Mutex::default(),
             checking: std::sync::atomic::AtomicBool::new(false),
         })

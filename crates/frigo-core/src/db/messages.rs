@@ -235,6 +235,13 @@ pub fn after(conn: &Connection, chat: &Jid, after_ts: i64, limit: u32) -> Result
     .collect()
 }
 
+/// The row number of the last message stored in a chat, 0 without any.
+pub fn last_row(conn: &Connection, chat: &Jid) -> Result<i64> {
+    Ok(conn
+        .prepare_cached("SELECT coalesce(max(rowid), 0) FROM messages WHERE chat = ?1")?
+        .query_row([&chat.0], |r| r.get(0))?)
+}
+
 /// The messages stored after a row, written after a time `place = (time, row)`, with their row number; in the order
 /// they were stored.
 pub fn after_place(

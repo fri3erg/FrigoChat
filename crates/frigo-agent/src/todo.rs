@@ -84,8 +84,8 @@ struct Done {
 }
 
 /// Whether the check is shown this message at all.
-/// A question the check asked the user earlier.
-fn asked(m: &Message) -> bool {
+/// A message the assistant wrote: a question of the check, or an answer to a request.
+pub(crate) fn asked(m: &Message) -> bool {
     m.from_me
         && m.text
             .as_deref()
@@ -218,15 +218,20 @@ impl Agent {
     /// The new messages offered to the check, at most 50, and the place up to which they were looked at.
     fn new_messages(&self, own: &Jid) -> Result<(Vec<Message>, Option<Place>)> {
         let start = self.cursor()?;
-        let rows = self
-            .runtime
-            .with_writer(|conn| messages::after_place(conn, own, start, 10_000))?;
+        let (rows, used) = self.runtime.with_writer(|conn| {
+            let rows = messages::after_place(conn, own, start, 10_000)?;
+            Ok((rows, frigo_core::db::assistant::used(conn, own)?))
+        })?;
         let (mut shown, mut bound) = (Vec::new(), None);
         for (row, message) in rows {
             if shown.len() == MOST_MESSAGES {
                 break;
             }
             bound = Some((message.ts, row));
+            // Requests, the conversation that follows them and the assistant's answers are not to-dos.
+            if used.contains(&message.id) {
+                continue;
+            }
             if offered(&message) || asked(&message) {
                 shown.push(message);
             }

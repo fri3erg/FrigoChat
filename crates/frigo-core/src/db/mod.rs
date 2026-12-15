@@ -1,4 +1,5 @@
 pub mod agent_log;
+pub mod assistant;
 pub mod chats;
 pub mod contacts;
 pub mod emojis;
