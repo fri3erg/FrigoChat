@@ -593,7 +593,7 @@ impl Agent {
     }
 
     /// A full path, or the photo or file of a message.
-    async fn file(&self, name: &str) -> Result<PathBuf> {
+    pub(crate) async fn file(&self, name: &str) -> Result<PathBuf> {
         let path = if name.starts_with("m-") {
             let (chat, id) = self.message_of(name)?;
             self.runtime.download(&chat, &id).await?

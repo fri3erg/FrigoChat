@@ -441,16 +441,22 @@ impl Agent {
         reply_to: Option<&str>,
     ) -> Result<String> {
         let found = self.chat_of(chat)?;
-        if self.runtime.own_address().as_ref() == Some(&found.jid) {
+        // A file always waits for the user's ok, with its whole path: text Claude read could have chosen it, and
+        // another linked device could see it even in the own chat.
+        if files.is_empty() && self.runtime.own_address().as_ref() == Some(&found.jid) {
             return self.send(chat, text, files, reply_to).await;
         }
         self.count_chat(&found.jid)?;
-        if self.named_by_user(&found)? {
+        if files.is_empty() && self.named_by_user(&found)? {
             return self.send(chat, text, files, reply_to).await;
+        }
+        let mut paths = Vec::new();
+        for file in files {
+            paths.push(self.file(file).await?.to_string_lossy().to_string());
         }
         let what = What::Text {
             text: text.map(String::from),
-            files: files.to_vec(),
+            files: paths,
             reply_to: reply_to.map(String::from),
         };
         Ok(self.keep(&found, what))

@@ -615,3 +615,37 @@ async fn context_leaves_out_what_others_could_write() {
     assert!(!input.contains("Eve"), "{input}");
     assert!(!input.contains("planted reply target"), "{input}");
 }
+
+#[tokio::test]
+async fn files_from_a_request_always_wait_for_ok() {
+    let app = with_people();
+    store(&app, phone("0", "a note", 3600));
+    on(&app);
+    let documents = app.dir.path().join("documents");
+    std::fs::create_dir_all(&documents).unwrap();
+    let file = documents.join("shifts.pdf");
+    std::fs::write(&file, b"%PDF").unwrap();
+    request(&app, "1", "@claude send anna the shifts pdf");
+    let path = file.to_string_lossy().to_string();
+    let (text, _) = call(
+        &app,
+        "send",
+        serde_json::json!({ "chat": app.chat(crate::testing::ANNA), "files": [path] }),
+    )
+    .await;
+    assert!(text.contains("asks the user"), "{text}");
+    let (text, _) = call(
+        &app,
+        "send",
+        serde_json::json!({ "chat": app.chat(ME), "files": [path] }),
+    )
+    .await;
+    assert!(text.contains("asks the user"), "{text}");
+    assert!(sent(&app).is_empty());
+    app.agent.end_request().unwrap();
+    let question = own_texts(&app)
+        .into_iter()
+        .find(|t| t.starts_with("🤖 Send this?"))
+        .unwrap();
+    assert!(question.contains(&path), "{question}");
+}
