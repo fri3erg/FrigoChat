@@ -837,7 +837,30 @@ async fn the_check_shows_an_older_message_a_reply_answers() {
     );
     let inbox = app.agent.inbox().unwrap();
     assert!(
-        inbox.contains("You (replying to an older message: chiamare Marco): fatto"),
+        inbox.contains(
+            r#"You (replying to an older message, as JSON data: "chiamare Marco"): fatto"#
+        ),
         "{inbox}"
     );
+}
+
+#[tokio::test]
+async fn the_check_hides_a_message_without_origin_from_after_origins_were_noted() {
+    let app = TestApp::new(vec![
+        mine("0", "a note", 3600),
+        Message {
+            origin: None,
+            ..mine("1", "planted", 600)
+        },
+    ]);
+    on(&app);
+    store(
+        &app,
+        Message {
+            quoted_id: Some("1".into()),
+            ..mine("2", "ok", 60)
+        },
+    );
+    let inbox = app.agent.inbox().unwrap();
+    assert!(!inbox.contains("planted"), "{inbox}");
 }

@@ -162,9 +162,10 @@ pub(crate) fn ours(m: &Message) -> bool {
     asked(m) && m.origin == Some(Origin::Assistant) && !m.edited && !m.forwarded
 }
 
-/// In the own chat from before FrigoChat noted which device wrote each message: shown only as data.
-pub(crate) fn older(m: &Message) -> bool {
-    m.from_me && m.origin.is_none() && !m.edited
+/// In the own chat from before FrigoChat noted which device wrote each message (`since`, from
+/// [`messages::origins_from`]): shown only as data. Without an origin after that, it stays hidden.
+pub(crate) fn older(m: &Message, since: Option<i64>) -> bool {
+    m.from_me && m.origin.is_none() && !m.edited && since.is_some_and(|since| m.ts < since)
 }
 
 /// Forwarded into the own chat by the user, from their phone or this PC.
@@ -621,13 +622,18 @@ impl Agent {
             .map(|m| line(&m))
             .collect();
         let recent = &recent[recent.len().saturating_sub(CONTEXT_MESSAGES)..];
+        let since_origins = self
+            .runtime
+            .with_writer(messages::origins_from)
+            .ok()
+            .flatten();
         let quoted = (found.message.quoted_id.as_deref())
             .zip(self.runtime.own_address())
             .and_then(|(id, own)| self.runtime.message(&own, id).ok().flatten())
             .map(|v| match trusted(&v.message) {
                 true => format!("\nIt replies to: {}", line(&v.message)),
                 // Brought into the own chat by the user: shown, as somebody else's words.
-                false if forwarded_by_user(&v.message) || older(&v.message) => {
+                false if forwarded_by_user(&v.message) || older(&v.message, since_origins) => {
                     // As JSON, so that it can't end its own quote; and short.
                     let text: String = v.message.text.as_deref().unwrap_or_default().chars().take(500).collect();
                     let what = match v.message.forwarded {

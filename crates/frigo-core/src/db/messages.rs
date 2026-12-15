@@ -235,6 +235,13 @@ pub fn after(conn: &Connection, chat: &Jid, after_ts: i64, limit: u32) -> Result
     .collect()
 }
 
+/// The time of the oldest message that has its origin noted: from then on, every message of the user's gets one.
+pub fn origins_from(conn: &Connection) -> Result<Option<i64>> {
+    Ok(conn
+        .prepare_cached("SELECT min(ts) FROM messages WHERE origin IS NOT NULL")?
+        .query_row([], |r| r.get(0))?)
+}
+
 /// The row number of the last message stored in a chat, 0 without any.
 pub fn last_row(conn: &Connection, chat: &Jid) -> Result<i64> {
     Ok(conn
