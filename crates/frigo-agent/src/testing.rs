@@ -131,6 +131,7 @@ pub fn text(id: &str, chat: &str, text: &str, ts: i64) -> Message {
         reactions: vec![],
         edited: false,
         forwarded: false,
+        origin: None,
     }
 }
 

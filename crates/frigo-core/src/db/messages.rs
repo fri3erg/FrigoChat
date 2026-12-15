@@ -4,10 +4,10 @@ use anyhow::{Context, Result, bail};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::Deserialize;
 
-use crate::model::{Ack, Jid, MediaRef, MediaState, Message, MessageKind, UNDECRYPTABLE};
+use crate::model::{Ack, Jid, MediaRef, MediaState, Message, MessageKind, Origin, UNDECRYPTABLE};
 
 const COLUMNS: &str = "id, chat, sender, from_me, ts, kind, text, quoted_id, \
-                       media_mime, media_size, media_path, media_state, status, edited, forwarded";
+                       media_mime, media_size, media_path, media_state, status, edited, forwarded, origin";
 
 #[derive(Debug, PartialEq)]
 pub enum Stored {
@@ -45,12 +45,13 @@ fn write(conn: &Connection, msg: &Message) -> Result<()> {
     let media = msg.media.as_ref();
     conn.prepare_cached(&format!(
         "INSERT INTO messages ({COLUMNS})
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
          ON CONFLICT (chat, id) DO UPDATE SET
              sender = excluded.sender, kind = excluded.kind, text = excluded.text,
              quoted_id = excluded.quoted_id, media_mime = excluded.media_mime,
              media_size = excluded.media_size, media_path = excluded.media_path,
-             media_state = excluded.media_state, status = max(status, excluded.status)"
+             media_state = excluded.media_state, status = max(status, excluded.status),
+             origin = coalesce(excluded.origin, origin)"
     ))?
     .execute(params![
         msg.id,
@@ -68,6 +69,7 @@ fn write(conn: &Connection, msg: &Message) -> Result<()> {
         msg.status as i64,
         msg.edited,
         msg.forwarded,
+        msg.origin.map(|o| o.as_str()),
     ])?;
     Ok(())
 }
@@ -320,6 +322,10 @@ fn read(r: &Row) -> Result<Message> {
         reactions: Vec::new(),
         edited: r.get("edited")?,
         forwarded: r.get("forwarded")?,
+        origin: r
+            .get::<_, Option<String>>("origin")?
+            .as_deref()
+            .and_then(Origin::parse),
     })
 }
 

@@ -84,6 +84,7 @@ mod tests {
             reactions: vec![],
             edited: false,
             forwarded: false,
+            origin: None,
         }
     }
 

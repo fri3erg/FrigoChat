@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use base64::{Engine, prelude::BASE64_STANDARD};
 use frigo_core::mentions;
-use frigo_core::model::{Ack, Chat, Jid, Message, MessageKind, UNDECRYPTABLE};
+use frigo_core::model::{Ack, Chat, Jid, Message, MessageKind, Origin, UNDECRYPTABLE};
 use frigo_core::unix_now;
 use frigo_core::wa::WaEvent;
 use whatsapp_rust::Server;
@@ -229,6 +229,13 @@ impl Converter {
                 Ack::Delivered
             },
         );
+        // Only the phone and this FrigoChat may give the assistant orders: linking a device is how accounts are stolen.
+        if info.source.is_from_me {
+            message.origin = Some(match info.source.sender.device {
+                0 => Origin::Phone,
+                _ => Origin::Other,
+            });
+        }
         self.mention_by_phone(&mut message);
         out.events.push(WaEvent::Message(message));
         out
@@ -577,6 +584,7 @@ fn missed(id: &str, call: Ringing) -> WaEvent {
         reactions: Vec::new(),
         edited: false,
         forwarded: false,
+        origin: None,
     })
 }
 
@@ -709,6 +717,7 @@ fn build(
         reactions: Vec::new(),
         edited: false,
         forwarded: map::forwarded(msg),
+        origin: None,
     }
 }
 
@@ -776,6 +785,25 @@ mod tests {
         // Receipts and reactions must go to the address the message really came from.
         assert_eq!(by_lid.sources[0].raw_chat, LID);
         assert_eq!(by_lid.sources[0].raw_sender, LID);
+    }
+
+    #[test]
+    fn own_messages_say_which_device_wrote_them() {
+        let mut c = Converter::default();
+        let mut origin = |sender: &str, from_me: bool| {
+            let mut i = info(PHONE, sender, None);
+            i.source.is_from_me = from_me;
+            only_message(&c.message(&wa::Message::text("a"), &i)).origin
+        };
+        assert_eq!(
+            origin("393331112222:0@s.whatsapp.net", true),
+            Some(Origin::Phone)
+        );
+        assert_eq!(
+            origin("393331112222:5@s.whatsapp.net", true),
+            Some(Origin::Other)
+        );
+        assert_eq!(origin(PHONE, false), None);
     }
 
     #[test]

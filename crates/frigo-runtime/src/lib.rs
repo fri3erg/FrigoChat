@@ -583,6 +583,7 @@ impl Runtime {
             reactions: Vec::new(),
             edited: false,
             forwarded: false,
+            origin: Some(frigo_core::model::Origin::Here),
         })
     }
 
@@ -1145,6 +1146,7 @@ mod tests {
             reactions: vec![],
             edited: false,
             forwarded: false,
+            origin: None,
         }
     }
 
@@ -1165,6 +1167,16 @@ mod tests {
 
     fn incoming(messages: Vec<Message>) -> FakeWaClient {
         FakeWaClient::new(messages.into_iter().map(WaEvent::Message).collect())
+    }
+
+    #[tokio::test]
+    async fn what_is_sent_here_is_marked_here() {
+        let app = App::new(FakeWaClient::new(vec![]));
+        let sent = app.runtime.send_text(&anna(), "hello", None).unwrap();
+        assert_eq!(
+            app.message(&sent.message.id).origin,
+            Some(frigo_core::model::Origin::Here)
+        );
     }
 
     #[tokio::test]

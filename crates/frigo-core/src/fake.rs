@@ -255,6 +255,7 @@ mod tests {
             reactions: vec![],
             edited: false,
             forwarded: false,
+            origin: None,
         };
         let mut fake = FakeWaClient::new(vec![]);
 

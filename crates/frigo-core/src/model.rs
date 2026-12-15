@@ -94,6 +94,37 @@ pub enum Ack {
     Read = 3,
 }
 
+/// Where one of the user's own messages was written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Origin {
+    /// Their phone, WhatsApp's device 0.
+    Phone,
+    /// This FrigoChat.
+    Here,
+    /// Another linked device.
+    Other,
+}
+
+impl Origin {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Origin::Phone => "phone",
+            Origin::Here => "here",
+            Origin::Other => "other",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Origin> {
+        match s {
+            "phone" => Some(Origin::Phone),
+            "here" => Some(Origin::Here),
+            "other" => Some(Origin::Other),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Message {
     pub id: String,
@@ -114,6 +145,9 @@ pub struct Message {
     /// Passed on from another chat.
     #[serde(default)]
     pub forwarded: bool,
+    /// Where the user's own message was written; `None` when not known or not theirs.
+    #[serde(default)]
+    pub origin: Option<Origin>,
 }
 
 /// `type_name` of a message that could not be decrypted. The readable one may follow under the same id.

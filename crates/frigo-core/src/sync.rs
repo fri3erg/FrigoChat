@@ -323,7 +323,29 @@ mod tests {
             reactions: vec![],
             edited: false,
             forwarded: false,
+            origin: None,
         }
+    }
+
+    #[test]
+    fn the_origin_is_kept_and_not_lost_by_an_update() {
+        let dir = tempfile::tempdir().unwrap();
+        let conn = crate::db::open(&dir.path().join("t.db")).unwrap();
+        let first = Message {
+            origin: Some(crate::model::Origin::Phone),
+            ..msg("1", 10)
+        };
+        messages::store(&conn, &first).unwrap();
+        messages::store(
+            &conn,
+            &Message {
+                status: Ack::Read,
+                ..msg("1", 10)
+            },
+        )
+        .unwrap();
+        let kept = messages::get(&conn, &jid(ANNA), "1").unwrap().unwrap();
+        assert_eq!(kept.origin, Some(crate::model::Origin::Phone));
     }
 
     fn mine(id: &str, status: Ack) -> Message {
