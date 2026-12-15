@@ -1,7 +1,7 @@
 <script lang="ts">
   import { convertFileSrc } from '@tauri-apps/api/core'
   import { downloadMedia, type MessageView } from './api'
-  import { attempt } from './session.svelte'
+  import { attempt, session } from './session.svelte'
 
   let { message }: { message: MessageView } = $props()
 
@@ -46,9 +46,13 @@
     if (audio && total) audio.currentTime = +(e.currentTarget as HTMLInputElement).value
   }
 
-  /** Another file was put in its place. */
+  let fetchedAgain = false
+  /** The file is gone from this PC: fetched again, once. */
   function gone() {
     paused = true
+    if (fetchedAgain || !session.connected) return
+    fetchedAgain = true
+    downloadMedia(message.chat, message.id).catch(() => {})
   }
 </script>
 

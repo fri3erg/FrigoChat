@@ -511,3 +511,50 @@ fn done_ones_stay_in_the_list_for_a_week() {
     let all = app.agent.todos().unwrap();
     assert_eq!((all.len(), all[0].state), (1, State::Done));
 }
+
+#[test]
+fn closing_a_todo_the_user_already_closed_changes_nothing() {
+    let app = TestApp::new(vec![mine("1", "buy milk", 120)]);
+    on(&app);
+    let (id, _) = with_todo(&app, "buy milk");
+    store(&app, mine("2", "bought the milk", 60));
+    let inbox = app.agent.inbox().unwrap();
+    // Ticked in the window while the check was running.
+    app.agent.set_todo_state(id, State::Dismissed).unwrap();
+    let changes = format!(
+        r#"{{"batch":{},"done":[{{"id":{id},"source":"{}"}}]}}"#,
+        batch(&inbox),
+        line_ref(&inbox, "bought the milk")
+    );
+    app.agent.apply(&changes).unwrap();
+    assert_eq!(
+        todos::get(&app.conn(), id).unwrap().unwrap().state,
+        State::Dismissed
+    );
+    assert_eq!(
+        app.agent.inbox().unwrap(),
+        "nothing new",
+        "the batch was saved"
+    );
+}
+
+#[test]
+fn an_update_needs_text_and_trims_it() {
+    let app = TestApp::new(vec![mine("1", "buy milk", 120)]);
+    on(&app);
+    let (id, source) = with_todo(&app, "buy milk");
+    store(&app, mine("2", "two litres", 60));
+    let inbox = app.agent.inbox().unwrap();
+    let n = batch(&inbox);
+    let empty =
+        format!(r#"{{"batch":{n},"update":[{{"id":{id},"text":"  ","source":"{source}"}}]}}"#);
+    assert!(app.agent.apply(&empty).is_err());
+    let padded = format!(
+        r#"{{"batch":{n},"update":[{{"id":{id},"text":"  Buy 2 l of milk ","source":"{source}"}}]}}"#
+    );
+    app.agent.apply(&padded).unwrap();
+    assert_eq!(
+        todos::get(&app.conn(), id).unwrap().unwrap().text,
+        "Buy 2 l of milk"
+    );
+}

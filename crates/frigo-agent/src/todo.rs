@@ -148,7 +148,7 @@ fn todo_line(t: &Todo) -> String {
     if t.state == State::ProbablyDone {
         line += &format!(
             " — probably done: {}",
-            t.evidence.as_deref().unwrap_or_default()
+            cut(t.evidence.as_deref().unwrap_or_default())
         );
     }
     line
@@ -412,6 +412,13 @@ impl Agent {
             self.source(&own, &add.source)?;
         }
         for update in &changes.update {
+            if let Some(text) = &update.text {
+                ensure!(
+                    !text.trim().is_empty(),
+                    "to-do t{}: the new text is empty",
+                    update.id
+                );
+            }
             update.category.as_deref().map(valid_category).transpose()?;
             if let Some(Some(due)) = &update.due {
                 valid_due(due)?;
@@ -449,13 +456,18 @@ impl Agent {
         let now = unix_now();
         let counts = self.runtime.with_writer(|conn| {
             let tx = conn.unchecked_transaction()?;
-            let listed = |id: i64| -> Result<()> {
+            // Another check may have saved this batch while this one waited.
+            let saved = kv::get(&tx, BATCH)?
+                .and_then(|v| String::from_utf8(v).ok()?.parse::<u64>().ok())
+                .unwrap_or(0);
+            ensure!(
+                saved < number,
+                "batch {number} was saved meanwhile: nothing changed"
+            );
+            // A to-do the user closed in the window meanwhile is left as they left it.
+            let listed = |id: i64| -> Result<bool> {
                 let todo = todos::get(&tx, id)?.with_context(|| format!("no to-do t{id}"))?;
-                ensure!(
-                    matches!(todo.state, State::Open | State::ProbablyDone),
-                    "to-do t{id} is closed"
-                );
-                Ok(())
+                Ok(matches!(todo.state, State::Open | State::ProbablyDone))
             };
             let mut added = 0;
             for add in &changes.add {
@@ -470,19 +482,23 @@ impl Agent {
                 added += usize::from(todos::add(&tx, &new, now)?.is_some());
             }
             for update in &changes.update {
-                listed(update.id)?;
+                if !listed(update.id)? {
+                    continue;
+                }
                 let due = update.due.as_ref().map(|d| d.as_deref());
                 todos::update(
                     &tx,
                     update.id,
-                    update.text.as_deref(),
+                    update.text.as_deref().map(str::trim),
                     update.category.as_deref(),
                     due,
                     now,
                 )?;
             }
             for item in &changes.probably_done {
-                listed(item.id)?;
+                if !listed(item.id)? {
+                    continue;
+                }
                 todos::set_state(
                     &tx,
                     item.id,
@@ -492,7 +508,9 @@ impl Agent {
                 )?;
             }
             for item in &changes.done {
-                listed(item.id)?;
+                if !listed(item.id)? {
+                    continue;
+                }
                 todos::set_state(&tx, item.id, State::Done, None, now)?;
             }
             kv::put(&tx, CURSOR, format!("{}:{}", bound.0, bound.1).as_bytes())?;

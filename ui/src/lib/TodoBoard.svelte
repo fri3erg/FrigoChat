@@ -61,6 +61,11 @@
     const d = new Date(ts * 1000)
     return `${words(d)} ${clock(d)}`
   }
+  /** `HH:MM` today, with the day otherwise. */
+  const when = (ts: number) => {
+    const d = new Date(ts * 1000)
+    return d.toDateString() === new Date(now).toDateString() ? clock(d) : `${words(d)} ${clock(d)}`
+  }
   /** The due time as a date, at the end of the day when it has no time. */
   function dueDate(due: string) {
     const [day, time] = due.split('T')
@@ -93,7 +98,7 @@
       <h1 id="board">To-dos</h1>
       <p class="summary">
         {open.length} open{#if probably.length}, {probably.length} to check{/if}
-        {#if got?.last_check}<span>Last check {clock(new Date(got.last_check * 1000))}</span>{/if}
+        {#if got?.last_check}<span>Last check {when(got.last_check)}</span>{/if}
         <span>{next}</span>
       </p>
     </div>
