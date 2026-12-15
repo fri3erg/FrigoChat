@@ -354,6 +354,10 @@ impl Agent {
             .unwrap_or_else(|e| e.into_inner())
             .map(|(n, _)| n);
         let batch = batch.context("call inbox first: ask only about its messages")?;
+        ensure!(
+            self.talk().kept_since.is_none(),
+            "the user is being asked to confirm something now: write nothing"
+        );
         {
             let mut asked = self.asked.lock().unwrap_or_else(|e| e.into_inner());
             ensure!(
@@ -362,7 +366,12 @@ impl Agent {
             );
             *asked = Some(batch);
         }
-        self.runtime.send_text(&own, &format!("🤖 {text}"), None)?;
+        self.runtime.send_text_by(
+            &own,
+            &format!("🤖 {text}"),
+            None,
+            frigo_core::model::Origin::Assistant,
+        )?;
         self.log_as("check", "ask", Some(&own), "1 question".into(), "ok");
         Ok("Written in the user's own chat. Their answer comes with a later check.".into())
     }

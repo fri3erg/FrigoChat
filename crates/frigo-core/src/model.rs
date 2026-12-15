@@ -104,6 +104,8 @@ pub enum Origin {
     Here,
     /// Another linked device.
     Other,
+    /// An assistant, through the tools: never the user's own words.
+    Assistant,
 }
 
 impl Origin {
@@ -112,6 +114,7 @@ impl Origin {
             Origin::Phone => "phone",
             Origin::Here => "here",
             Origin::Other => "other",
+            Origin::Assistant => "assistant",
         }
     }
 
@@ -120,6 +123,7 @@ impl Origin {
             "phone" => Some(Origin::Phone),
             "here" => Some(Origin::Here),
             "other" => Some(Origin::Other),
+            "assistant" => Some(Origin::Assistant),
             _ => None,
         }
     }

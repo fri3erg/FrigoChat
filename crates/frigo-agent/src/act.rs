@@ -281,10 +281,21 @@ impl Agent {
         let sent = match draft.files.get(number) {
             Some(file) => {
                 self.runtime
-                    .send_file(&draft.chat, file, text, quoted)
+                    .send_file_by(
+                        &draft.chat,
+                        file,
+                        text,
+                        quoted,
+                        frigo_core::model::Origin::Assistant,
+                    )
                     .await?
             }
-            None => self.runtime.send_text(&draft.chat, &draft.text, quoted)?,
+            None => self.runtime.send_text_by(
+                &draft.chat,
+                &draft.text,
+                quoted,
+                frigo_core::model::Origin::Assistant,
+            )?,
         };
         // It is on its way: not knowing more doesn't mean that it failed.
         let outcome = self

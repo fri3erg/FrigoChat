@@ -124,11 +124,16 @@ impl Drop for Running<'_> {
 impl Agent {
     /// Starts a check and its token, unless one is running.
     pub fn begin_check(&self) -> Option<(Running<'_>, String)> {
+        self.begin(crate::Caller::Check)
+    }
+
+    /// Starts Claude's turn for the check or a request: only one of them runs at a time.
+    pub fn begin(&self, caller: crate::Caller) -> Option<(Running<'_>, String)> {
         if self.checking.swap(true, Ordering::SeqCst) {
             return None;
         }
         let running = Running(self);
-        Some((running, self.start_check()))
+        Some((running, self.start_token(caller)))
     }
 
     /// Whether a check is running.

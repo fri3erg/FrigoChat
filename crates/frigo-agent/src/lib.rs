@@ -69,6 +69,8 @@ pub enum Caller {
     Pc,
     /// The to-do check FrigoChat started, with the token it was given.
     Check,
+    /// A request from the own chat (`@claude …`) FrigoChat started, with its token.
+    Request,
     /// Somebody with a token that isn't valid: nothing is allowed.
     Nobody,
 }
@@ -94,6 +96,8 @@ pub struct Agent {
     checking: std::sync::atomic::AtomicBool,
     /// The token of the check that is running.
     check_token: std::sync::Mutex<Option<String>>,
+    /// Who that token belongs to.
+    token_caller: std::sync::Mutex<Caller>,
 }
 
 impl Agent {
@@ -116,15 +120,27 @@ impl Agent {
             asked: std::sync::Mutex::default(),
             talk: std::sync::Mutex::default(),
             check_token: std::sync::Mutex::default(),
+            token_caller: std::sync::Mutex::new(Caller::Check),
             checking: std::sync::atomic::AtomicBool::new(false),
         })
     }
 
     /// A new token for a check, valid until [`Self::end_check`].
     pub fn start_check(&self) -> String {
+        self.start_token(Caller::Check)
+    }
+
+    /// A new token for `caller`, valid until [`Self::end_check`]. Only one at a time.
+    pub fn start_token(&self, caller: Caller) -> String {
+        *self.token_caller.lock().unwrap_or_else(|e| e.into_inner()) = caller;
         let mut bytes = [0u8; 32];
         getrandom::getrandom(&mut bytes).expect("Windows gives random bytes");
-        let token: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+        let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+        // The prefix only tells the program that passes the tools on which ones to list; the app checks it whole.
+        let token = match caller {
+            Caller::Request => format!("{}{hex}", mcp::REQUEST_TOKEN),
+            _ => hex,
+        };
         *self.check_token.lock().unwrap_or_else(|e| e.into_inner()) = Some(token.clone());
         token
     }
@@ -146,6 +162,9 @@ impl Agent {
                     .fold(0, |all, (a, b)| all | (a ^ b))
                     == 0
         });
-        if same { Caller::Check } else { Caller::Nobody }
+        match same {
+            true => *self.token_caller.lock().unwrap_or_else(|e| e.into_inner()),
+            false => Caller::Nobody,
+        }
     }
 }

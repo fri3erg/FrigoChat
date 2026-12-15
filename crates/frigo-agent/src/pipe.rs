@@ -238,7 +238,12 @@ impl<W: AsyncWrite + Unpin, S: Fn() -> Result<()>> Forwarder<'_, W, S> {
             Err(refusal) => return Ok(write_line(&mut self.output, &refusal).await?),
         };
         if !request.is_for_app() {
-            if let Some(answer) = request.answer_without_app(self.token.is_some()) {
+            let caller = match &self.token {
+                None => Caller::Pc,
+                Some(t) if t.starts_with(mcp::REQUEST_TOKEN) => Caller::Request,
+                Some(_) => Caller::Check,
+            };
+            if let Some(answer) = request.answer_without_app(caller) {
                 write_line(&mut self.output, &answer).await?;
             }
             return Ok(());

@@ -20,6 +20,24 @@ const CHECK_INSTRUCTIONS: &str = "FrigoChat's to-do check: read the user's own c
 with context, and save the changes to the to-do list with apply.";
 /// The only tools of the check, which nobody else may use.
 pub(crate) const CHECK_TOOLS: [&str; 4] = ["inbox", "context", "apply", "ask_user"];
+/// How a request's token starts.
+pub(crate) const REQUEST_TOKEN: &str = "r-";
+/// The tools of a request from the own chat.
+pub(crate) const REQUEST_TOOLS: [&str; 10] = [
+    "find_chats",
+    "read_chat",
+    "search_messages",
+    "get_file",
+    "find_files",
+    "send",
+    "forward",
+    "create_poll",
+    "change_chat",
+    "reply",
+];
+const REQUEST_INSTRUCTIONS: &str = "FrigoChat is the user's WhatsApp. You answer a request the user wrote in their own \
+chat: write to them there with reply. Sends to other people go out at once only when the user named that person; \
+otherwise the app asks the user first and sends them itself.";
 /// The first line of a connection from the check, with its token.
 pub(crate) const CALLER: &str = "frigo/caller";
 /// Tools that change nothing, so that a call can be repeated.
@@ -73,7 +91,7 @@ impl Request {
     }
 
     /// The answer to everything but the use of a tool.
-    pub fn answer_without_app(&self, check: bool) -> Option<String> {
+    pub fn answer_without_app(&self, caller: Caller) -> Option<String> {
         let id = self.id.as_ref()?;
         Some(match self.method.as_str() {
             "initialize" => result(
@@ -82,13 +100,21 @@ impl Request {
                     "protocolVersion": self.params["protocolVersion"].as_str().unwrap_or("2025-06-18"),
                     "capabilities": { "tools": {} },
                     "serverInfo": { "name": "frigochat", "version": env!("CARGO_PKG_VERSION") },
-                    "instructions": if check { CHECK_INSTRUCTIONS } else { INSTRUCTIONS },
+                    "instructions": match caller {
+                        Caller::Check | Caller::Nobody => CHECK_INSTRUCTIONS,
+                        Caller::Request => REQUEST_INSTRUCTIONS,
+                        Caller::Pc => INSTRUCTIONS,
+                    },
                 }),
             ),
             "ping" => result(id, json!({})),
             "tools/list" => result(
                 id,
-                json!({ "tools": if check { check_tools() } else { tools() } }),
+                json!({ "tools": match caller {
+                    Caller::Check | Caller::Nobody => check_tools(),
+                    Caller::Request => request_tools(),
+                    Caller::Pc => tools(),
+                } }),
             ),
             _ => error(id, -32601, "there is no such method"),
         })
@@ -116,7 +142,7 @@ impl Agent {
             Err(refusal) => return Some(refusal),
         };
         if !request.is_for_app() {
-            return request.answer_without_app(caller != Caller::Pc);
+            return request.answer_without_app(caller);
         }
         let id = request.id?;
         let (text, failed) = match self.call(request.params, caller).await {
@@ -138,7 +164,10 @@ impl Agent {
             Caller::Check if !for_check => {
                 bail!("the check may use only inbox, context, apply and ask_user")
             }
-            Caller::Pc if for_check => bail!("there is no tool {tool}"),
+            Caller::Pc if for_check || tool == "reply" => bail!("there is no tool {tool}"),
+            Caller::Request if !REQUEST_TOOLS.contains(&tool.as_str()) => {
+                bail!("a request can't use {tool}")
+            }
             _ => {}
         }
         ensure!(self.settings()?.enabled, TURNED_OFF);
@@ -186,7 +215,10 @@ impl Agent {
                 let reply_to: Option<String> = args.take("reply_to")?;
                 args.end()?;
                 let (text, files) = (text.as_deref(), files.unwrap_or_default());
-                if tool == "send" {
+                if tool == "send" && caller == Caller::Request {
+                    self.request_send(&chat, text, &files, reply_to.as_deref())
+                        .await
+                } else if tool == "send" {
                     self.send(&chat, text, &files, reply_to.as_deref()).await
                 } else {
                     self.draft(&chat, text, &files, reply_to.as_deref()).await
@@ -196,7 +228,10 @@ impl Agent {
                 let message: String = args.need("message")?;
                 let chats: Vec<String> = args.need("chats")?;
                 args.end()?;
-                self.forward(&message, &chats).await
+                match caller {
+                    Caller::Request => self.keep_forward(&message, &chats),
+                    _ => self.forward(&message, &chats).await,
+                }
             }
             "create_poll" => {
                 let chat: String = args.need("chat")?;
@@ -204,8 +239,11 @@ impl Agent {
                 let options: Vec<String> = args.need("options")?;
                 let multiple: Option<bool> = args.take("multiple")?;
                 args.end()?;
-                self.poll(&chat, &question, &options, multiple.unwrap_or(false))
-                    .await
+                let multiple = multiple.unwrap_or(false);
+                match caller {
+                    Caller::Request => self.keep_poll(&chat, &question, &options, multiple),
+                    _ => self.poll(&chat, &question, &options, multiple).await,
+                }
             }
             "change_chat" => {
                 let chat: String = args.need("chat")?;
@@ -226,6 +264,12 @@ impl Agent {
                 let after: Option<u32> = args.take("after")?;
                 args.end()?;
                 self.context(&message, before.unwrap_or(10), after.unwrap_or(3))
+            }
+            "reply" => {
+                let text: String = args.need("text")?;
+                let question: Option<bool> = args.take("question")?;
+                args.end()?;
+                self.reply(&text, question.unwrap_or(false))
             }
             "ask_user" => {
                 let text: String = args.need("text")?;
@@ -267,6 +311,27 @@ impl Args {
             None => Ok(()),
         }
     }
+}
+
+fn request_tools() -> Value {
+    let mut tools: Vec<Value> = (tools().as_array().cloned().unwrap_or_default().into_iter())
+        .filter(|t| REQUEST_TOOLS.contains(&t["name"].as_str().unwrap_or_default()))
+        .collect();
+    tools.push(json!({
+        "name": "reply",
+        "description": "Writes to the user in their own chat. Use it to answer the request, and set question when \
+                        you need their answer to go on: their next message comes back to you.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "text": { "type": "string", "maxLength": 2000 },
+                "question": { "type": "boolean" },
+            },
+            "required": ["text"],
+            "additionalProperties": false,
+        },
+    }));
+    Value::Array(tools)
 }
 
 fn check_tools() -> Value {

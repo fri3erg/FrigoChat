@@ -14,7 +14,7 @@ use frigo_core::db::stickers::{self, Sticker};
 use frigo_core::db::views::{self, MessageView};
 use frigo_core::db::{self, chats, contacts, emojis, kv, messages, search};
 use frigo_core::media::outgoing;
-use frigo_core::model::{Ack, Chat, Jid, MediaRef, MediaState, Message, MessageKind};
+use frigo_core::model::{Ack, Chat, Jid, MediaRef, MediaState, Message, MessageKind, Origin};
 use frigo_core::sync::{self, ConnState, UiEvent};
 use frigo_core::unix_now;
 use frigo_core::wa::{Picture, WaClient, WaEvent};
@@ -379,8 +379,20 @@ impl Runtime {
         text: &str,
         quoted: Option<String>,
     ) -> Result<MessageView> {
+        self.send_text_by(chat, text, quoted, Origin::Here)
+    }
+
+    /// Like [`Self::send_text`], saying who wrote it: what an assistant sends is never the user's own words.
+    pub fn send_text_by(
+        self: &Arc<Self>,
+        chat: &Jid,
+        text: &str,
+        quoted: Option<String>,
+        origin: Origin,
+    ) -> Result<MessageView> {
         ensure!(!text.trim().is_empty(), "the message is empty");
         let mut message = self.draft(chat, MessageKind::Text)?;
+        message.origin = Some(origin);
         message.text = Some(text.into());
         message.quoted_id = quoted;
         let view = self.queue(message.clone())?;
@@ -431,12 +443,26 @@ impl Runtime {
         caption: Option<&str>,
         quoted: Option<String>,
     ) -> Result<MessageView> {
+        self.send_file_by(chat, path, caption, quoted, Origin::Here)
+            .await
+    }
+
+    /// Like [`Self::send_file`], saying who sent it.
+    pub async fn send_file_by(
+        self: &Arc<Self>,
+        chat: &Jid,
+        path: &Path,
+        caption: Option<&str>,
+        quoted: Option<String>,
+        origin: Origin,
+    ) -> Result<MessageView> {
         let file = tokio::fs::metadata(path)
             .await
             .with_context(|| format!("cannot read {}", path.display()))?;
         ensure!(file.is_file(), "{} is not a file", path.display());
         let (kind, mime) = outgoing(path);
         let mut message = self.draft(chat, kind)?;
+        message.origin = Some(origin);
         message.text = caption.filter(|c| !c.trim().is_empty()).map(str::to_string);
         message.quoted_id = quoted;
         message.media = Some(MediaRef {
@@ -583,7 +609,7 @@ impl Runtime {
             reactions: Vec::new(),
             edited: false,
             forwarded: false,
-            origin: Some(frigo_core::model::Origin::Here),
+            origin: Some(Origin::Here),
         })
     }
 

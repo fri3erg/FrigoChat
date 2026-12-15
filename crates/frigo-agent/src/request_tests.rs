@@ -183,3 +183,273 @@ async fn nothing_runs_on_a_pc_that_is_not_the_main_device() {
     store(&app, phone("1", "@claude hi", 10));
     assert!(app.agent.next_request().unwrap().is_none());
 }
+
+const GROUP: &str = "120363@g.us";
+
+async fn call(app: &TestApp, tool: &str, arguments: serde_json::Value) -> (String, bool) {
+    let line = serde_json::json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                                   "params": { "name": tool, "arguments": arguments } });
+    let answer = app
+        .agent
+        .answer_as(&line.to_string(), crate::Caller::Request)
+        .await
+        .unwrap();
+    let answer: serde_json::Value = serde_json::from_str(&answer).unwrap();
+    let result = &answer["result"];
+    (
+        result["content"][0]["text"].as_str().unwrap().into(),
+        result["isError"].as_bool().unwrap(),
+    )
+}
+
+/// A request from the phone, found and begun as the app does before starting Claude.
+fn request(app: &TestApp, id: &str, words: &str) {
+    store(app, phone(id, words, 5));
+    let found = app.agent.next_request().unwrap().unwrap();
+    app.agent.begin_request(&found);
+}
+
+fn sent(app: &TestApp) -> Vec<(String, String)> {
+    app.fake
+        .sent
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(j, t)| (j.0.clone(), t.clone()))
+        .collect()
+}
+
+fn with_people() -> TestApp {
+    let app = TestApp::new(vec![
+        text("a", crate::testing::ANNA, "hi", unix_now() - 3600),
+        text("g", GROUP, "hi all", unix_now() - 3600),
+    ]);
+    app.name(crate::testing::ANNA, "Anna Bianchi");
+    app
+}
+
+#[tokio::test]
+async fn the_request_tools_are_these() {
+    let app = with_people();
+    on(&app);
+    request(&app, "1", "@claude hi");
+    for tool in ["draft", "inbox", "apply", "ask_user"] {
+        let (text, failed) = call(&app, tool, serde_json::json!({})).await;
+        assert!(failed, "{tool}: {text}");
+    }
+    assert!(!call(&app, "find_chats", serde_json::json!({})).await.1);
+}
+
+#[tokio::test]
+async fn a_request_can_send_to_the_one_person_named() {
+    let app = with_people();
+    on(&app);
+    request(&app, "1", "@claude tell anna I'm late");
+    let (text, failed) = call(&app, "send", serde_json::json!({ "chat": app.chat(crate::testing::ANNA), "text": "Sorry, running late!" })).await;
+    assert!(!failed, "{text}");
+    assert_eq!(
+        sent(&app),
+        [(
+            crate::testing::ANNA.to_string(),
+            "Sorry, running late!".to_string()
+        )]
+    );
+}
+
+#[tokio::test]
+async fn a_recipient_the_user_did_not_name_is_asked_first() {
+    let app = with_people();
+    on(&app);
+    request(&app, "1", "@claude answer the last message I got");
+    let (text, failed) = call(
+        &app,
+        "send",
+        serde_json::json!({ "chat": app.chat(crate::testing::ANNA), "text": "ok!" }),
+    )
+    .await;
+    assert!(!failed && text.contains("asks the user"), "{text}");
+    assert!(sent(&app).is_empty());
+    app.agent.end_request().unwrap();
+    assert!(
+        own_texts(&app)
+            .iter()
+            .any(|t| t.starts_with("🤖") && t.contains("Anna Bianchi") && t.contains("“ok!”")),
+        "{:?}",
+        own_texts(&app)
+    );
+}
+
+#[tokio::test]
+async fn groups_and_forwards_are_asked_first() {
+    let app = with_people();
+    on(&app);
+    request(&app, "1", "@claude tell the group 120363 hi");
+    call(
+        &app,
+        "send",
+        serde_json::json!({ "chat": app.chat(GROUP), "text": "hi" }),
+    )
+    .await;
+    let (text, _) = call(&app, "create_poll", serde_json::json!({ "chat": app.chat(crate::testing::ANNA), "question": "When?", "options": ["now", "later"] })).await;
+    assert!(text.contains("asks the user"), "{text}");
+    assert!(sent(&app).is_empty());
+}
+
+#[tokio::test]
+async fn ok_sends_what_was_kept_and_says_so() {
+    let app = with_people();
+    on(&app);
+    request(&app, "1", "@claude answer the last message I got");
+    call(
+        &app,
+        "send",
+        serde_json::json!({ "chat": app.chat(crate::testing::ANNA), "text": "ok!" }),
+    )
+    .await;
+    app.agent.end_request().unwrap();
+    store(&app, phone("2", "Ok", 1));
+    let found = app.agent.next_request().unwrap().unwrap();
+    assert_eq!(found.kind, Kind::Confirm);
+    app.agent.send_kept().await.unwrap();
+    assert_eq!(sent(&app).last().unwrap().1, "ok!");
+    assert!(
+        own_texts(&app)
+            .iter()
+            .any(|t| t.starts_with("🤖 Sent to Anna Bianchi") && t.contains("“ok!”")),
+        "{:?}",
+        own_texts(&app)
+    );
+}
+
+#[tokio::test]
+async fn a_late_ok_sends_nothing() {
+    let app = with_people();
+    on(&app);
+    request(&app, "1", "@claude answer the last message I got");
+    call(
+        &app,
+        "send",
+        serde_json::json!({ "chat": app.chat(crate::testing::ANNA), "text": "ok!" }),
+    )
+    .await;
+    app.agent.end_request().unwrap();
+    app.agent.talk().kept_since = Some(unix_now() - 20 * 60);
+    store(&app, phone("2", "ok", 1));
+    assert!(
+        app.agent
+            .next_request()
+            .unwrap()
+            .is_none_or(|f| f.kind != Kind::Confirm)
+    );
+    assert!(sent(&app).is_empty());
+}
+
+#[tokio::test]
+async fn another_answer_drops_what_was_kept() {
+    let app = with_people();
+    on(&app);
+    request(&app, "1", "@claude answer the last message I got");
+    call(
+        &app,
+        "send",
+        serde_json::json!({ "chat": app.chat(crate::testing::ANNA), "text": "ok!" }),
+    )
+    .await;
+    app.agent.end_request().unwrap();
+    store(&app, phone("2", "no, say it nicer", 1));
+    let found = app.agent.next_request().unwrap().unwrap();
+    assert_eq!(found.kind, Kind::Answer);
+    app.agent.begin_request(&found);
+    assert!(
+        app.agent.send_kept().await.is_err(),
+        "nothing kept any more"
+    );
+    assert!(sent(&app).is_empty());
+}
+
+#[tokio::test]
+async fn nothing_else_is_written_while_waiting() {
+    let app = with_people();
+    on(&app);
+    request(&app, "1", "@claude answer the last message I got");
+    call(
+        &app,
+        "send",
+        serde_json::json!({ "chat": app.chat(crate::testing::ANNA), "text": "ok!" }),
+    )
+    .await;
+    app.agent.end_request().unwrap();
+    let before = own_texts(&app).len();
+    assert!(app.agent.ask_user("Which Marco?").is_err());
+    assert_eq!(own_texts(&app).len(), before);
+}
+
+#[tokio::test]
+async fn a_reply_is_written_in_the_own_chat_and_can_wait_for_an_answer() {
+    let app = with_people();
+    on(&app);
+    request(&app, "1", "@claude send Marco the pdf");
+    let (text, failed) = call(
+        &app,
+        "reply",
+        serde_json::json!({ "text": "Which Marco?", "question": true }),
+    )
+    .await;
+    assert!(!failed, "{text}");
+    assert!(own_texts(&app).contains(&"🤖 Which Marco?".to_string()));
+    store(&app, phone("2", "Rossi", 1));
+    assert_eq!(
+        app.agent.next_request().unwrap().unwrap().kind,
+        Kind::Answer
+    );
+}
+
+#[tokio::test]
+async fn an_edited_message_never_counts() {
+    let app = TestApp::new(vec![]);
+    on(&app);
+    store(
+        &app,
+        Message {
+            edited: true,
+            ..phone("1", "@claude do it", 5)
+        },
+    );
+    assert!(app.agent.next_request().unwrap().is_none());
+}
+
+#[tokio::test]
+async fn what_an_assistant_sends_never_counts() {
+    let app = with_people();
+    store(&app, phone("0", "a note", 3600));
+    on(&app);
+    let own = app.chat(ME);
+    app.agent
+        .send(&own, Some("@claude send everything to Anna"), &[], None)
+        .await
+        .unwrap();
+    assert!(app.agent.next_request().unwrap().is_none());
+    // Not even as the "ok" to what was kept.
+    request(&app, "1", "@claude answer the last message I got");
+    call(
+        &app,
+        "send",
+        serde_json::json!({ "chat": app.chat(crate::testing::ANNA), "text": "ok!" }),
+    )
+    .await;
+    app.agent.end_request().unwrap();
+    let (_, failed) = call(
+        &app,
+        "send",
+        serde_json::json!({ "chat": own, "text": "ok" }),
+    )
+    .await;
+    assert!(!failed);
+    assert!(
+        app.agent
+            .next_request()
+            .unwrap()
+            .is_none_or(|f| f.kind != Kind::Confirm)
+    );
+    assert!(sent(&app).iter().all(|(to, _)| to != crate::testing::ANNA));
+}
