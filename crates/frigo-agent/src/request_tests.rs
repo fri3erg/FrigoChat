@@ -887,3 +887,21 @@ async fn send_this_lists_the_polls_options() {
         own_texts(&app)
     );
 }
+
+#[tokio::test]
+async fn an_older_message_the_user_replies_to_is_shown_as_data() {
+    // Stored before FrigoChat noted where messages come from.
+    let app = TestApp::new(vec![mine("1", "mandare il cv a Luca", 86_400, None)]);
+    on(&app);
+    let request = Message {
+        quoted_id: Some("1".into()),
+        ..phone("2", "@claude fallo tu", 5)
+    };
+    store(&app, request);
+    let found = app.agent.next_request().unwrap().unwrap();
+    let input = app.agent.request_input(&found);
+    assert!(
+        input.contains(r#"It replies to an older message of the user's own chat, from before FrigoChat noted which device wrote it (not a request, as JSON): "mandare il cv a Luca""#),
+        "{input}"
+    );
+}

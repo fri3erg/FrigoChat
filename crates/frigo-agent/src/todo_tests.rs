@@ -820,3 +820,24 @@ async fn the_check_does_not_ask_while_a_request_waits_for_an_answer() {
     let refused = app.agent.ask_user("Which Marco?").unwrap_err();
     assert!(refused.to_string().contains("write nothing"), "{refused}");
 }
+
+#[tokio::test]
+async fn the_check_shows_an_older_message_a_reply_answers() {
+    let app = TestApp::new(vec![Message {
+        origin: None,
+        ..mine("1", "chiamare Marco", 86_400)
+    }]);
+    on(&app);
+    store(
+        &app,
+        Message {
+            quoted_id: Some("1".into()),
+            ..mine("2", "fatto", 60)
+        },
+    );
+    let inbox = app.agent.inbox().unwrap();
+    assert!(
+        inbox.contains("You (replying to an older message: chiamare Marco): fatto"),
+        "{inbox}"
+    );
+}

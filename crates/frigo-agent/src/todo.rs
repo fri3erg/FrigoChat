@@ -384,6 +384,9 @@ impl Agent {
             .map(|v| v.message)
             .map(|q| match () {
                 _ if crate::request::ours(&q) => format!(" (replying to {MARK}: {})", shown(&q)),
+                _ if crate::request::older(&q) => {
+                    format!(" (replying to an older message: {})", shown(&q))
+                }
                 // Another linked device may be somebody else's: what it wrote isn't shown.
                 _ if !matches!(q.origin, Some(Origin::Phone | Origin::Here)) || q.edited => {
                     " (replying to a message from another device)".into()
