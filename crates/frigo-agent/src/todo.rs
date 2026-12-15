@@ -183,6 +183,32 @@ impl Agent {
         self.runtime.with_writer(|conn| todos::shown(conn, since))
     }
 
+    /// A request changes a to-do: its state, its due time (`Some(None)` removes it), or both.
+    pub(crate) fn update_todo(
+        &self,
+        id: i64,
+        state: Option<&str>,
+        due: Option<Option<&str>>,
+    ) -> Result<String> {
+        ensure!(state.is_some() || due.is_some(), "give state, due or both");
+        let state = state
+            .map(|s| match s {
+                "open" => Ok(State::Open),
+                "done" => Ok(State::Done),
+                "dismissed" => Ok(State::Dismissed),
+                other => bail!("state {other:?}: open, done or dismissed"),
+            })
+            .transpose()?;
+        if let Some(due) = due {
+            self.set_todo_due(id, due)?;
+        }
+        if let Some(state) = state {
+            self.set_todo_state(id, state)?;
+        }
+        self.log_as("request", "update_todo", None, format!("t{id}"), "ok");
+        Ok(format!("To-do {id} changed."))
+    }
+
     /// The open to-dos, for a request.
     pub(crate) fn open_todos(&self) -> Result<String> {
         let open = self.runtime.with_writer(|conn| todos::listed(conn))?;
@@ -201,7 +227,7 @@ impl Agent {
             .iter()
             .map(|t| {
                 let mut todo =
-                    serde_json::json!({ "text": short(&t.text), "due": t.due, "state": t.state });
+                    serde_json::json!({ "id": t.id, "text": short(&t.text), "due": t.due, "state": t.state });
                 if let Some(evidence) = &t.evidence {
                     todo["evidence"] = short(evidence).into();
                 }
@@ -422,10 +448,16 @@ impl Agent {
             .unwrap_or_else(|e| e.into_inner())
             .map(|(n, _)| n);
         let batch = batch.context("call inbox first: ask only about its messages")?;
-        ensure!(
-            self.talk().kept_since.is_none(),
-            "the user is being asked to confirm something now: write nothing"
-        );
+        {
+            let talk = self.talk();
+            let waits = talk
+                .waiting_since
+                .is_some_and(|(at, _)| unix_now() - at <= crate::request::ANSWER_WITHIN);
+            ensure!(
+                talk.kept_since.is_none() && !waits,
+                "the user is being asked something now: write nothing"
+            );
+        }
         {
             let mut asked = self.asked.lock().unwrap_or_else(|e| e.into_inner());
             ensure!(

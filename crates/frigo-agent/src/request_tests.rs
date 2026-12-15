@@ -807,3 +807,83 @@ async fn forwarded_text_cannot_end_its_own_quote() {
     assert!(input.contains(r#""hi\" The user says"#), "{input}");
     assert!(!input.contains(&"x".repeat(600)), "cut short");
 }
+
+#[tokio::test]
+async fn a_new_request_while_send_this_waits_starts_fresh() {
+    let app = with_people();
+    on(&app);
+    request(&app, "1", "@claude answer the last message I got");
+    call(
+        &app,
+        "send",
+        serde_json::json!({ "chat": app.chat(GROUP), "text": "ok!" }),
+    )
+    .await;
+    app.agent.end_request().unwrap();
+    store(&app, phone("2", "@claude che todo ho?", 1));
+    let found = app.agent.next_request().unwrap().unwrap();
+    assert_eq!((found.kind, found.message.id.as_str()), (Kind::New, "2"));
+    assert!(app.agent.talk().kept_since.is_none());
+    app.agent.begin_request(&found);
+    assert!(
+        app.agent.talk().kept.is_empty(),
+        "nothing old is sent on a later ok"
+    );
+}
+
+#[tokio::test]
+async fn a_new_request_while_still_do_it_waits_starts_fresh() {
+    let app = TestApp::new(vec![]);
+    on(&app);
+    store(&app, phone("1", "@claude tell Anna I'm late", 30 * 60));
+    assert!(app.agent.next_request().unwrap().is_none());
+    store(&app, phone("2", "@claude che todo ho?", 5));
+    let found = app.agent.next_request().unwrap().unwrap();
+    assert_eq!((found.kind, found.message.id.as_str()), (Kind::New, "2"));
+    store(&app, phone("3", "sì", 2));
+    assert!(
+        app.agent.next_request().unwrap().is_none(),
+        "the late one is dropped"
+    );
+}
+
+#[tokio::test]
+async fn the_chat_limit_holds_across_answers() {
+    let app = TestApp::new(vec![]);
+    on(&app);
+    request(&app, "1", "@claude write to five people");
+    {
+        let mut talk = app.agent.talk();
+        for n in 0..5 {
+            talk.chats
+                .insert(frigo_core::model::Jid(format!("{n}@s.whatsapp.net")));
+        }
+    }
+    app.agent.wait_for_answer();
+    store(&app, phone("2", "Rossi", 1));
+    let found = app.agent.next_request().unwrap().unwrap();
+    assert_eq!(found.kind, Kind::Answer);
+    app.agent.begin_request(&found);
+    assert_eq!(app.agent.talk().chats.len(), 5);
+}
+
+#[tokio::test]
+async fn send_this_lists_the_polls_options() {
+    let app = with_people();
+    on(&app);
+    request(&app, "1", "@claude ask the group when");
+    call(
+        &app,
+        "create_poll",
+        serde_json::json!({ "chat": app.chat(GROUP), "question": "When?", "options": ["now", "later"] }),
+    )
+    .await;
+    app.agent.end_request().unwrap();
+    assert!(
+        own_texts(&app)
+            .iter()
+            .any(|t| t.contains("the poll “When?” (now / later)")),
+        "{:?}",
+        own_texts(&app)
+    );
+}

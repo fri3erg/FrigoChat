@@ -23,7 +23,7 @@ pub(crate) const CHECK_TOOLS: [&str; 4] = ["inbox", "context", "apply", "ask_use
 /// How a request's token starts.
 pub(crate) const REQUEST_TOKEN: &str = "r-";
 /// The tools of a request from the own chat.
-pub(crate) const REQUEST_TOOLS: [&str; 11] = [
+pub(crate) const REQUEST_TOOLS: [&str; 12] = [
     "find_chats",
     "read_chat",
     "search_messages",
@@ -35,6 +35,7 @@ pub(crate) const REQUEST_TOOLS: [&str; 11] = [
     "change_chat",
     "reply",
     "list_todos",
+    "update_todo",
 ];
 const REQUEST_INSTRUCTIONS: &str = "FrigoChat is the user's WhatsApp. You answer a request the user wrote in their own \
 chat: write to them there with reply. Sends to other people go out at once only when the user named that person; \
@@ -166,7 +167,9 @@ impl Agent {
             Caller::Check if !for_check => {
                 bail!("the check may use only inbox, context, apply and ask_user")
             }
-            Caller::Pc if for_check || tool == "reply" || tool == "list_todos" => {
+            Caller::Pc
+                if for_check || ["reply", "list_todos", "update_todo"].contains(&tool.as_str()) =>
+            {
                 bail!("there is no tool {tool}")
             }
             Caller::Request if !REQUEST_TOOLS.contains(&tool.as_str()) => {
@@ -279,6 +282,19 @@ impl Agent {
                 args.end()?;
                 self.open_todos()
             }
+            "update_todo" => {
+                let id: i64 = args.need("id")?;
+                let state: Option<String> = args.take("state")?;
+                // null removes the deadline; leaving it out keeps it.
+                let due = match args.0.remove("due") {
+                    None => None,
+                    Some(Value::Null) => Some(None),
+                    Some(Value::String(due)) => Some(Some(due)),
+                    Some(_) => bail!("due: a date, or null to remove it"),
+                };
+                args.end()?;
+                self.update_todo(id, state.as_deref(), due.as_ref().map(|d| d.as_deref()))
+            }
             "ask_user" => {
                 let text: String = args.need("text")?;
                 args.end()?;
@@ -344,6 +360,21 @@ fn request_tools() -> Value {
         "description": "The user's open to-dos, with their deadlines: the to-do check keeps them, from the user's notes \
                         in their own chat. Read only.",
         "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false },
+    }));
+    tools.push(json!({
+        "name": "update_todo",
+        "description": "Changes one of the user's to-dos, by its id from list_todos, when the user asks: state done, \
+                        dismissed or open, and due as YYYY-MM-DD or YYYY-MM-DDTHH:MM, or null to remove it.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "id": { "type": "integer" },
+                "state": { "enum": ["open", "done", "dismissed"] },
+                "due": { "type": ["string", "null"] },
+            },
+            "required": ["id"],
+            "additionalProperties": false,
+        },
     }));
     Value::Array(tools)
 }
@@ -724,7 +755,9 @@ mod tests {
         // Data, not instructions: a to-do can come from somebody else's forwarded words.
         assert!(text.starts_with("The open to-dos, as JSON data"), "{text}");
         assert!(
-            text.contains(r#"{"text":"chiamare Matteo","due":"2030-03-04T18:00","state":"open"}"#),
+            text.contains(
+                r#"{"id":1,"text":"chiamare Matteo","due":"2030-03-04T18:00","state":"open"}"#
+            ),
             "{text}"
         );
         let listed = request_tools();
@@ -739,6 +772,61 @@ mod tests {
             let (text, failed) = call_as(&app, caller, "list_todos", json!({})).await;
             assert!(failed, "{text}");
         }
+    }
+
+    #[tokio::test]
+    async fn a_request_can_close_a_todo_and_set_its_deadline() {
+        let app = TestApp::new(vec![]);
+        on(&app);
+        let me = frigo_core::model::Jid("me@s.whatsapp.net".into());
+        let new = frigo_core::db::todos::NewTodo {
+            text: "chiamare Matteo",
+            category: "everyday",
+            due: None,
+            source_chat: &me,
+            source_id: "m1",
+        };
+        let id = frigo_core::db::todos::add(&app.conn(), &new, 1)
+            .unwrap()
+            .unwrap();
+        let get = |app: &TestApp| {
+            frigo_core::db::todos::get(&app.conn(), id)
+                .unwrap()
+                .unwrap()
+        };
+        let args = json!({ "id": id, "due": "2030-03-04T18:00" });
+        let (text, failed) = call_as(&app, Caller::Request, "update_todo", args).await;
+        assert!(!failed, "{text}");
+        assert_eq!(get(&app).due.as_deref(), Some("2030-03-04T18:00"));
+        let args = json!({ "id": id, "state": "done", "due": null });
+        let (text, failed) = call_as(&app, Caller::Request, "update_todo", args).await;
+        assert!(!failed, "{text}");
+        let todo = get(&app);
+        assert_eq!(
+            (todo.state, todo.due),
+            (frigo_core::db::todos::State::Done, None)
+        );
+        for args in [
+            json!({ "id": id, "state": "probably_done" }),
+            json!({ "id": id, "due": "domani" }),
+            json!({ "id": id + 50, "state": "done" }),
+            json!({ "id": id }),
+        ] {
+            let (text, failed) = call_as(&app, Caller::Request, "update_todo", args.clone()).await;
+            assert!(failed, "{args}: {text}");
+        }
+        for caller in [Caller::Pc, Caller::Check] {
+            let args = json!({ "id": id, "state": "open" });
+            let (text, failed) = call_as(&app, caller, "update_todo", args).await;
+            assert!(failed, "{text}");
+        }
+        assert!(
+            request_tools()
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|t| t["name"] == "update_todo")
+        );
     }
 
     #[tokio::test]

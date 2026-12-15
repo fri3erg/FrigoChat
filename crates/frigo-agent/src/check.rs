@@ -194,12 +194,16 @@ impl Agent {
         if self.checking.swap(true, Ordering::SeqCst) {
             return None;
         }
+        self.stopping.store(false, Ordering::SeqCst);
         let running = Running(self);
         Some((running, self.start_token(caller)))
     }
 
     /// Ends the Claude that runs now, a request or the check. Nothing is kept for a later one.
     pub fn stop_claude(&self) {
+        if self.checking() {
+            self.stopping.store(true, Ordering::SeqCst);
+        }
         self.stop.notify_waiters();
     }
 
@@ -261,6 +265,13 @@ impl Agent {
         input: &str,
     ) -> Result<Option<String>> {
         ensure!(claude.is_file(), "Claude Code not found");
+        // Listening from here on, and a stop that came before counts.
+        let stopped = self.stop.notified();
+        tokio::pin!(stopped);
+        stopped.as_mut().enable();
+        if self.stopping.load(Ordering::SeqCst) {
+            bail!("stopped by the user");
+        }
         std::fs::create_dir_all(folder)?;
         let config = folder.join("mcp.json");
         let servers = serde_json::json!({ "mcpServers": { "frigo": {
@@ -279,7 +290,7 @@ impl Agent {
             drop(writer);
             let waited = tokio::select! {
                 waited = tokio::time::timeout(TAKES_AT_MOST, child.wait_with_output()) => waited,
-                () = self.stop.notified() => anyhow::bail!("stopped by the user"),
+                () = &mut stopped => anyhow::bail!("stopped by the user"),
             };
             match waited {
                 Ok(output) => {
@@ -362,7 +373,7 @@ mod tests {
             .take_while(|a| a.starts_with("mcp__"))
             .map(String::as_str)
             .collect();
-        assert_eq!(allowed.len(), 18);
+        assert_eq!(allowed.len(), 19);
         assert!(allowed.contains(&"mcp__frigo__reply") && !allowed.contains(&"mcp__frigo__draft"));
         // Only tool search: without it every connected app's tools load in full, and with many apps that is too long.
         assert!(args.windows(2).any(|w| w == ["--tools", "ToolSearch"]));
@@ -445,6 +456,31 @@ mod tests {
             )),
             Some(own)
         );
+    }
+
+    #[tokio::test]
+    async fn a_stop_before_claude_starts_is_not_lost() {
+        let app = crate::testing::TestApp::new(vec![]);
+        let folder = app.dir.path().join("run");
+        // Any file stands in for Claude Code; the command itself would wait a long time.
+        let claude = app.dir.path().join("claude.exe");
+        std::fs::write(&claude, b"").unwrap();
+        fn slow(_: &Path, _: &Path) -> tokio::process::Command {
+            let mut command = tokio::process::Command::new("powershell");
+            command
+                .args(["-NoProfile", "-Command", "Start-Sleep 30"])
+                .kill_on_drop(true);
+            command
+        }
+        let (_running, token) = app.agent.begin(crate::Caller::Check).unwrap();
+        app.agent.stop_claude();
+        let started = std::time::Instant::now();
+        let ran = app
+            .agent
+            .run_claude(&claude, &claude, &folder, &token, slow, "")
+            .await;
+        assert!(ran.unwrap_err().to_string().contains("stopped by the user"));
+        assert!(started.elapsed() < Duration::from_secs(10));
     }
 
     #[test]

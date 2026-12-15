@@ -810,3 +810,13 @@ async fn an_edited_mark_message_is_not_shown_as_the_assistants() {
     let inbox = app.agent.inbox().unwrap();
     assert!(!inbox.contains("Eve"), "{inbox}");
 }
+
+#[tokio::test]
+async fn the_check_does_not_ask_while_a_request_waits_for_an_answer() {
+    let app = TestApp::new(vec![mine("1", "chiamare Marco", 120)]);
+    on(&app);
+    app.agent.inbox().unwrap();
+    app.agent.wait_for_answer();
+    let refused = app.agent.ask_user("Which Marco?").unwrap_err();
+    assert!(refused.to_string().contains("write nothing"), "{refused}");
+}

@@ -136,7 +136,9 @@ fn about(what: &What) -> String {
             line
         }
         What::Forward { about, .. } => format!("forward {about}"),
-        What::Poll { question, .. } => format!("the poll “{question}”"),
+        What::Poll {
+            question, options, ..
+        } => format!("the poll “{question}” ({})", options.join(" / ")),
     }
 }
 
@@ -263,7 +265,7 @@ impl Agent {
                 && m.origin == Some(Origin::Other)
                 && !std::mem::replace(&mut self.talk().warned, true)
             {
-                self.say(own, OTHER_DEVICE)?;
+                // Logged first: a failed warning must not hide the refusal.
                 self.log_as(
                     "request",
                     "refused",
@@ -271,6 +273,7 @@ impl Agent {
                     "from another linked device".into(),
                     "refused",
                 );
+                self.say(own, OTHER_DEVICE)?;
             }
             return Ok(None);
         }
@@ -279,6 +282,14 @@ impl Agent {
         let open = |since: Option<(i64, i64)>| {
             since.is_some_and(|(at, asked)| now - at <= ANSWER_WITHIN && row > asked)
         };
+        if tagged(&text) {
+            // A new request ends whatever waited for an answer: a later "ok" confirms nothing old.
+            let mut talk = self.talk();
+            talk.late = None;
+            talk.kept_since = None;
+            talk.kept.clear();
+            talk.waiting_since = None;
+        }
         let late = {
             let mut talk = self.talk();
             let waiting = open(talk.waiting_since);
@@ -334,7 +345,10 @@ impl Agent {
     pub fn begin_request(&self, found: &Found) {
         let text = found.message.text.clone().unwrap_or_default();
         let mut talk = self.talk();
-        talk.chats.clear();
+        // The chat limit holds for the whole conversation, answers included.
+        if found.kind == Kind::New {
+            talk.chats.clear();
+        }
         talk.replies = 0;
         match found.kind {
             Kind::New => talk.said = vec![text],
