@@ -379,7 +379,8 @@ impl Agent {
             )?);
         }
         let jids: Vec<Jid> = to.iter().map(|c| c.jid.clone()).collect();
-        let views = self.runtime.forward(&chat, &id, &jids)?;
+        let views =
+            (self.runtime).forward_by(&chat, &id, &jids, frigo_core::model::Origin::Assistant)?;
         if others > 0 {
             *last = Some(Instant::now());
         }
@@ -464,7 +465,13 @@ impl Agent {
         }
         let sent = self
             .runtime
-            .create_poll(&chat.jid, question, options, multiple)
+            .create_poll_by(
+                &chat.jid,
+                question,
+                options,
+                multiple,
+                frigo_core::model::Origin::Assistant,
+            )
             .await;
         // WhatsApp gives the poll its id only once it is sent: there is nothing to wait for.
         let result = if sent.is_ok() { "sent" } else { NOT_SENT };

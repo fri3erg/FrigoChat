@@ -734,3 +734,32 @@ async fn the_check_reads_only_what_requests_looked_at() {
     assert!(app.agent.next_request().unwrap().is_none());
     assert!(app.agent.inbox().unwrap().contains("buy milk"));
 }
+
+#[tokio::test]
+async fn polls_and_forwards_an_assistant_makes_are_its_own() {
+    let app = TestApp::new(vec![phone("0", "a note", 3600)]);
+    on(&app);
+    let own = app.chat(ME);
+    app.agent
+        .poll(&own, "Pizza?", &["yes".into(), "no".into()], false)
+        .await
+        .unwrap();
+    let note = app.agent.read_chat(&own, 5, None, None).unwrap();
+    let reference = note
+        .lines()
+        .find(|l| l.contains("a note"))
+        .unwrap()
+        .split_whitespace()
+        .next()
+        .unwrap()
+        .to_string();
+    app.agent.forward(&reference, &[own]).await.unwrap();
+    let origins: Vec<Option<Origin>> =
+        frigo_core::db::messages::page(&app.conn(), &frigo_core::model::Jid(ME.into()), None, 10)
+            .unwrap()
+            .into_iter()
+            .filter(|m| m.id != "0")
+            .map(|m| m.origin)
+            .collect();
+    assert_eq!(origins, [Some(Origin::Assistant), Some(Origin::Assistant)]);
+}

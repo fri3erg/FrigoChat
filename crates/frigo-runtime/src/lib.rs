@@ -665,6 +665,17 @@ impl Runtime {
     /// Sends a message on to other chats, one after the other. Returns the new messages at once; their status
     /// changes when WhatsApp has them.
     pub fn forward(self: &Arc<Self>, chat: &Jid, id: &str, to: &[Jid]) -> Result<Vec<MessageView>> {
+        self.forward_by(chat, id, to, Origin::Here)
+    }
+
+    /// Like [`Self::forward`], saying who forwarded it.
+    pub fn forward_by(
+        self: &Arc<Self>,
+        chat: &Jid,
+        id: &str,
+        to: &[Jid],
+        origin: Origin,
+    ) -> Result<Vec<MessageView>> {
         ensure!(!to.is_empty(), "choose a chat to forward it to");
         ensure!(
             to.len() <= FORWARD_TO,
@@ -676,6 +687,7 @@ impl Runtime {
             let mut copy = self.draft(to, original.kind.clone())?;
             copy.text = original.text.clone();
             copy.forwarded = true;
+            copy.origin = Some(origin);
             // From WhatsApp's copy, so shown once it is fetched like any other.
             copy.media = original.media.clone().map(|media| MediaRef {
                 local_path: None,
@@ -757,6 +769,19 @@ impl Runtime {
         options: &[String],
         multiple: bool,
     ) -> Result<MessageView> {
+        self.create_poll_by(chat, question, options, multiple, Origin::Here)
+            .await
+    }
+
+    /// Like [`Self::create_poll`], saying who made it.
+    pub async fn create_poll_by(
+        &self,
+        chat: &Jid,
+        question: &str,
+        options: &[String],
+        multiple: bool,
+        origin: Origin,
+    ) -> Result<MessageView> {
         let question = question.trim();
         ensure!(!question.is_empty(), "the poll has no question");
         let options: Vec<String> = options.iter().map(|o| o.trim().to_string()).collect();
@@ -783,6 +808,7 @@ impl Runtime {
                 multiple,
             },
         )?;
+        poll.origin = Some(origin);
         (poll.id, poll.status) = (id.clone(), Ack::Sent);
         self.apply(WaEvent::Message(poll))?;
         self.message(chat, &id)?.context("the poll was not stored")
