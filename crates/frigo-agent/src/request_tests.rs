@@ -164,6 +164,8 @@ async fn requests_never_become_todos() {
     store(&app, phone("2", "Rossi", 10));
     app.agent.next_request().unwrap().unwrap();
     store(&app, phone("3", "buy milk", 5));
+    // The watcher looks at every message before the check may.
+    assert!(app.agent.next_request().unwrap().is_none());
     let inbox = app.agent.inbox().unwrap();
     assert!(
         inbox.contains("buy milk") && !inbox.contains("Rossi"),
@@ -333,7 +335,7 @@ async fn a_late_ok_sends_nothing() {
     )
     .await;
     app.agent.end_request().unwrap();
-    app.agent.talk().kept_since = Some(unix_now() - 20 * 60);
+    app.agent.talk().kept_since = Some((unix_now() - 20 * 60, 0));
     store(&app, phone("2", "ok", 1));
     assert!(
         app.agent
@@ -648,4 +650,87 @@ async fn files_from_a_request_always_wait_for_ok() {
         .find(|t| t.starts_with("🤖 Send this?"))
         .unwrap();
     assert!(question.contains(&path), "{question}");
+}
+
+#[tokio::test]
+async fn an_ok_written_before_the_question_confirms_nothing() {
+    let app = with_people();
+    on(&app);
+    request(&app, "1", "@claude answer the last message I got");
+    call(
+        &app,
+        "send",
+        serde_json::json!({ "chat": app.chat(crate::testing::ANNA), "text": "ok!" }),
+    )
+    .await;
+    // Written while Claude was still finishing, before "Send this?".
+    store(&app, phone("2", "sì", 1));
+    app.agent.end_request().unwrap();
+    assert!(
+        app.agent
+            .next_request()
+            .unwrap()
+            .is_none_or(|f| f.kind != Kind::Confirm)
+    );
+    assert!(sent(&app).is_empty());
+}
+
+#[tokio::test]
+async fn the_tag_and_short_words_name_nobody() {
+    let app = TestApp::new(vec![
+        text("c", "396@s.whatsapp.net", "hi", unix_now() - 3600),
+        text("d", "397@s.whatsapp.net", "hi", unix_now() - 3600),
+    ]);
+    app.name("396@s.whatsapp.net", "Claude Rossi");
+    app.name("397@s.whatsapp.net", "La Rosa");
+    on(&app);
+    request(&app, "1", "@claude write la risposta to whoever asked");
+    for jid in ["396@s.whatsapp.net", "397@s.whatsapp.net"] {
+        let (text, _) = call(
+            &app,
+            "send",
+            serde_json::json!({ "chat": app.chat(jid), "text": "hi" }),
+        )
+        .await;
+        assert!(text.contains("asks the user"), "{jid}: {text}");
+    }
+    assert!(sent(&app).is_empty());
+}
+
+#[tokio::test]
+async fn a_stopped_request_asks_nothing() {
+    let app = with_people();
+    on(&app);
+    request(&app, "1", "@claude answer the last message I got");
+    call(
+        &app,
+        "send",
+        serde_json::json!({ "chat": app.chat(crate::testing::ANNA), "text": "ok!" }),
+    )
+    .await;
+    app.agent
+        .finish_request(Err(anyhow::anyhow!("stopped by the user")))
+        .unwrap();
+    assert!(
+        !own_texts(&app)
+            .iter()
+            .any(|t| t.starts_with("🤖 Send this?")),
+        "{:?}",
+        own_texts(&app)
+    );
+    assert!(app.agent.send_kept().await.is_err(), "nothing kept");
+}
+
+#[tokio::test]
+async fn the_check_reads_only_what_requests_looked_at() {
+    let app = TestApp::new(vec![]);
+    on(&app);
+    store(&app, phone("1", "buy milk", 5));
+    assert_eq!(
+        app.agent.inbox().unwrap(),
+        "nothing new",
+        "not looked at by requests yet"
+    );
+    assert!(app.agent.next_request().unwrap().is_none());
+    assert!(app.agent.inbox().unwrap().contains("buy milk"));
 }

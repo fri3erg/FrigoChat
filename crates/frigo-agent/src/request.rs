@@ -15,7 +15,7 @@ use crate::refs::Refs;
 use crate::show::plain;
 use crate::todo::asked;
 
-const CURSOR: &str = "request_cursor";
+pub(crate) const CURSOR: &str = "request_cursor";
 /// How long a question of the assistant waits for its answer, and how late a request may be found.
 pub(crate) const ANSWER_WITHIN: i64 = 15 * 60;
 /// The answers that confirm.
@@ -45,11 +45,12 @@ pub struct Found {
 #[derive(Default)]
 pub(crate) struct Talk {
     /// Since when the assistant waits for an answer.
-    pub waiting_since: Option<i64>,
+    /// With the row of the question: only a message stored after it can be the answer.
+    pub waiting_since: Option<(i64, i64)>,
     /// A request found late, waiting for "still do it?".
     pub late: Option<Message>,
     /// When the app asked to confirm what it kept.
-    pub kept_since: Option<i64>,
+    pub kept_since: Option<(i64, i64)>,
     /// Whether the user was told about a request from another device.
     pub warned: bool,
     /// What the user wrote in this conversation: the request and their answers.
@@ -87,6 +88,11 @@ pub(crate) enum What {
     },
 }
 
+/// Words that start many names but name nobody alone ("Del Piero", "Van Dijk").
+const PARTICLES: [&str; 14] = [
+    "del", "della", "dei", "dal", "van", "von", "der", "den", "des", "dos", "das", "los", "las",
+    "the",
+];
 const MOST_CHATS: usize = 5;
 const MOST_REPLIES: u32 = 5;
 const MOST_REPLY_CHARS: usize = 2000;
@@ -197,7 +203,7 @@ impl Agent {
             .runtime
             .with_writer(|conn| messages::after_place(conn, &own, (i64::MIN, start), 500))?;
         for (row, message) in rows {
-            let found = self.consider(&own, message)?;
+            let found = self.consider(&own, message, row)?;
             save(row)?;
             if found.is_some() {
                 return Ok(found);
@@ -208,7 +214,20 @@ impl Agent {
 
     /// The assistant asked the user something and waits for the answer.
     pub fn wait_for_answer(&self) {
-        self.talk().waiting_since = Some(unix_now());
+        let asked = self.question_row();
+        self.talk().waiting_since = Some((unix_now(), asked));
+    }
+
+    /// The row of the question just written: the last of the own chat. A message that arrives in between gets a
+    /// lower row and so never counts as the answer, which is the safe side.
+    fn question_row(&self) -> i64 {
+        let own = self.runtime.own_address();
+        own.and_then(|own| {
+            self.runtime
+                .with_writer(|conn| messages::last_row(conn, &own))
+                .ok()
+        })
+        .unwrap_or(i64::MAX)
     }
 
     pub(crate) fn talk(&self) -> std::sync::MutexGuard<'_, Talk> {
@@ -229,7 +248,7 @@ impl Agent {
         self.mark(own, &sent.message, "said")
     }
 
-    fn consider(&self, own: &Jid, m: Message) -> Result<Option<Found>> {
+    fn consider(&self, own: &Jid, m: Message, row: i64) -> Result<Option<Found>> {
         if !m.from_me || asked(&m) {
             return Ok(None);
         }
@@ -251,8 +270,10 @@ impl Agent {
             return Ok(None);
         }
         let now = unix_now();
-        let open =
-            |since: Option<i64>| since.is_some_and(|s| now - s <= ANSWER_WITHIN && m.ts >= s - 60);
+        // Only a message stored after the question, and in time, answers it.
+        let open = |since: Option<(i64, i64)>| {
+            since.is_some_and(|(at, asked)| now - at <= ANSWER_WITHIN && row > asked)
+        };
         let late = {
             let mut talk = self.talk();
             let waiting = open(talk.waiting_since);
@@ -281,9 +302,10 @@ impl Agent {
             if now - m.ts > ANSWER_WITHIN {
                 let short: String = text.chars().take(120).collect();
                 self.say(own, &format!("🤖 I saw this only now: “{short}” (written at {}). Still do it? Answer sì or ok.", time(m.ts)))?;
+                let asked = self.question_row();
                 let mut talk = self.talk();
                 talk.late = Some(m);
-                talk.waiting_since = Some(now);
+                talk.waiting_since = Some((now, asked));
                 return Ok(None);
             }
             self.talk().waiting_since = None;
@@ -338,7 +360,8 @@ impl Agent {
             &own,
             &format!("🤖 Send this?\n{}\nAnswer ok to send it.", lines.join("\n")),
         )?;
-        self.talk().kept_since = Some(unix_now());
+        let asked = self.question_row();
+        self.talk().kept_since = Some((unix_now(), asked));
         Ok(())
     }
 
@@ -389,7 +412,20 @@ impl Agent {
         let Some(saved_name) = saved(&chat.jid)?.filter(|_| !chat.is_group) else {
             return Ok(false);
         };
-        let said = self.talk().said.join("\n");
+        // Without the tag, which would name anybody called Claude.
+        let said: Vec<String> = self
+            .talk()
+            .said
+            .iter()
+            .map(|t| {
+                t.trim_start()
+                    .get(7..)
+                    .filter(|_| tagged(t))
+                    .unwrap_or(t)
+                    .to_string()
+            })
+            .collect();
+        let said = said.join("\n");
         let first = saved_name
             .split_whitespace()
             .next()
@@ -397,7 +433,10 @@ impl Agent {
             .to_string();
         let name = if names(&said, &saved_name) {
             saved_name.clone()
-        } else if first.chars().count() >= 2 && names(&said, &first) {
+        } else if first.chars().count() >= 3
+            && !PARTICLES.contains(&plain(&first).as_str())
+            && names(&said, &first)
+        {
             first
         } else {
             return Ok(false);
@@ -623,6 +662,17 @@ impl Agent {
         ))
         .await;
         drop(running);
+        self.finish_request(ran)?;
+        Ok(true)
+    }
+    /// After Claude: answers the user and asks about what was kept, as the outcome says.
+    pub fn finish_request(&self, ran: Result<Option<String>>) -> Result<()> {
+        let own = (self.runtime.own_address())
+            .context("FrigoChat doesn't know the user's own number yet")?;
+        // Only a request that ended well asks about what it kept: not one stopped, timed out or failed.
+        if !matches!(ran, Ok(Some(_))) {
+            self.talk().kept.clear();
+        }
         let replies = self.talk().replies;
         let result = match ran {
             Ok(Some(said)) => {
@@ -654,6 +704,6 @@ impl Agent {
         };
         self.end_request()?;
         self.log_as("request", "request", None, String::new(), &result);
-        Ok(true)
+        Ok(())
     }
 }

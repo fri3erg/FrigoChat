@@ -221,13 +221,16 @@ impl Agent {
     /// The new messages offered to the check, at most 50, and the place up to which they were looked at.
     fn new_messages(&self, own: &Jid) -> Result<(Vec<Message>, Option<Place>)> {
         let start = self.cursor()?;
-        let (rows, used) = self.runtime.with_writer(|conn| {
+        let (rows, used, looked) = self.runtime.with_writer(|conn| {
             let rows = messages::after_place(conn, own, start, 10_000)?;
-            Ok((rows, frigo_core::db::assistant::used(conn, own)?))
+            let looked = kv::get(conn, crate::request::CURSOR)?
+                .and_then(|v| String::from_utf8(v).ok()?.parse::<i64>().ok());
+            Ok((rows, frigo_core::db::assistant::used(conn, own)?, looked))
         })?;
         let (mut shown, mut bound) = (Vec::new(), None);
         for (row, message) in rows {
-            if shown.len() == MOST_MESSAGES {
+            // Not before requests have looked at it: it may be an answer in a conversation, not a to-do.
+            if shown.len() == MOST_MESSAGES || looked.is_some_and(|looked| row > looked) {
                 break;
             }
             bound = Some((message.ts, row));
