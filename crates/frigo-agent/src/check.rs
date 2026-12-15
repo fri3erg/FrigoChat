@@ -116,6 +116,13 @@ fn guarded(mcp: &Path) -> serde_json::Value {
         "hooks": [{ "type": "command", "command": guard }] }] } })
 }
 
+/// FrigoChat's own Claude login, next to the folders it runs Claude in, if the user logged in there: their Claude
+/// account, and the apps connected to it, can differ from the one on this PC.
+fn own_login(folder: &Path) -> Option<std::path::PathBuf> {
+    let own = folder.parent()?.join("claude");
+    own.join(".credentials.json").is_file().then_some(own)
+}
+
 /// `strict`: none of the apps the user connected to Claude. Without it they load, but the permission mode refuses every
 /// tool that isn't allowed.
 fn claude_command(
@@ -149,6 +156,9 @@ fn claude_command(
         .kill_on_drop(true);
     for key in NOT_PASSED_ON {
         command.env_remove(key);
+    }
+    if let Some(own) = own_login(folder) {
+        command.env("CLAUDE_CONFIG_DIR", own);
     }
     command
 }
@@ -386,6 +396,37 @@ mod tests {
         assert_eq!(
             hook["hooks"][0]["command"],
             r#""C:\Program Files\FrigoChat\frigochat.exe" calendar-guard"#
+        );
+    }
+
+    #[test]
+    fn a_login_of_frigochats_own_is_used_when_there_is_one() {
+        let local = tempfile::tempdir().unwrap();
+        let folder = local.path().join("request");
+        let config = |command: tokio::process::Command| {
+            command
+                .as_std()
+                .get_envs()
+                .find(|(key, _)| *key == "CLAUDE_CONFIG_DIR")
+                .and_then(|(_, value)| value.map(std::path::PathBuf::from))
+        };
+        assert_eq!(
+            config(request_command(Path::new("claude.exe"), &folder)),
+            None
+        );
+        let own = local.path().join("claude");
+        std::fs::create_dir_all(&own).unwrap();
+        std::fs::write(own.join(".credentials.json"), "{}").unwrap();
+        assert_eq!(
+            config(request_command(Path::new("claude.exe"), &folder)),
+            Some(own.clone())
+        );
+        assert_eq!(
+            config(command(
+                Path::new("claude.exe"),
+                &local.path().join("check")
+            )),
+            Some(own)
         );
     }
 
