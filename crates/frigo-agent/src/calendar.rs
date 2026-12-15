@@ -104,6 +104,18 @@ fn note(response: &serde_json::Value, made: &Path) -> Result<(), String> {
 fn deletable(input: &serde_json::Value, made: &Path) -> Result<(), String> {
     let input = input.as_object().ok_or("the call could not be read")?;
     own_calendar(input)?;
+    for (key, value) in input {
+        match key.as_str() {
+            "eventId" | "calendarId" => {}
+            "notificationLevel" if value.as_str() == Some("NONE") => {}
+            "notificationLevel" => return Err("Tell nobody: set notificationLevel to NONE.".into()),
+            other => {
+                return Err(format!(
+                    "{other} can't be set from a request: leave it out."
+                ));
+            }
+        }
+    }
     let id = input
         .get("eventId")
         .and_then(|id| id.as_str())
@@ -160,6 +172,24 @@ mod tests {
         let refused = guard(&delete("someone-elses", None), &file).unwrap_err();
         assert!(refused.contains("only events"), "{refused}");
         assert!(guard(&delete("abc", Some("work@example.com")), &file).is_err());
+    }
+
+    #[test]
+    fn a_delete_tells_nobody_and_sets_nothing_else() {
+        let (_dir, file) = made();
+        guard(&added("abc"), &file).unwrap();
+        let call = |input: serde_json::Value| {
+            serde_json::json!({ "hook_event_name": "PreToolUse", "tool_name": DELETE, "tool_input": input }).to_string()
+        };
+        assert_eq!(
+            guard(&call(serde_json::json!({ "eventId": "abc" })), &file),
+            Ok(())
+        );
+        // Guests the user added later would get a cancellation by email.
+        let loud = call(serde_json::json!({ "eventId": "abc", "notificationLevel": "ALL" }));
+        assert!(guard(&loud, &file).is_err());
+        let other = call(serde_json::json!({ "eventId": "abc", "sendUpdates": "all" }));
+        assert!(guard(&other, &file).is_err());
     }
 
     #[test]
