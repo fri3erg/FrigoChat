@@ -11,6 +11,7 @@
   import Composer, { attached, busy, type Draft } from './lib/Composer.svelte'
   import { Conversation } from './lib/conversation.svelte'
   import ConversationView from './lib/ConversationView.svelte'
+  import TodoBoard from './lib/TodoBoard.svelte'
   import QrScreen from './lib/QrScreen.svelte'
   import Gallery from './lib/Gallery.svelte'
   import EmojiPicker from './lib/EmojiPicker.svelte'
@@ -139,7 +140,15 @@
     }
   }
 
+  /** Whether the to-dos are shown in place of a chat. */
+  let todos = $state(false)
+  function showTodos() {
+    if (open) close()
+    todos = true
+  }
+
   async function openJid(jid: Jid) {
+    todos = false
     gallery = false
     if (open?.chat === jid) return composer?.focus()
     picked = found = clicked = null
@@ -329,9 +338,11 @@
   />
 {:else}
   <div class="app">
-    <ChatList bind:this={list} bind:filter bind:archive chats={shown} all={chats} {drafted} open={open?.chat ?? null} offline={offline?.reason ?? null} onopen={openJid} onmessage={openMessage} />
+    <ChatList bind:this={list} bind:filter bind:archive chats={shown} all={chats} {drafted} open={open?.chat ?? null} offline={offline?.reason ?? null} onopen={openJid} onmessage={openMessage} {todos} ontodos={showTodos} />
     <main>
-      {#if open && chat && draft}
+      {#if todos}
+        <TodoBoard />
+      {:else if open && chat && draft}
         {#key open}
           <ConversationView
             bind:this={view}

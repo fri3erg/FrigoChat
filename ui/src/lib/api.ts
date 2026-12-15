@@ -116,6 +116,8 @@ export interface Assistant {
   ask: boolean
   /** How often the to-do check reads the own chat, between 9 and 18. */
   check: Every
+  /** Whether this PC runs the to-do check. */
+  here: boolean
 }
 export type Every = 'hour' | 'two_hours' | 'never'
 export interface Todo {
@@ -124,10 +126,22 @@ export interface Todo {
   category: string
   /** `YYYY-MM-DD` or `YYYY-MM-DDTHH:MM`. */
   due: string | null
-  state: 'open' | 'probably_done'
+  state: 'open' | 'probably_done' | 'done' | 'dismissed'
   /** Why the check thinks it is done. */
   evidence: string | null
   created: number
+  /** When it last changed: for a closed one, when it was closed. */
+  changed: number
+}
+export interface Todos {
+  /** Open and probably done, and those closed in the last week. */
+  todos: Todo[]
+  last_check: number | null
+  checking: boolean
+  /** Whether checks run on this PC, and how often. */
+  enabled: boolean
+  here: boolean
+  every: Every
 }
 /** Whether the Claude programs know the tools. */
 export interface Links {
@@ -146,8 +160,8 @@ export interface Activity {
 export const getAssistant = () => invoke<Assistant>('get_assistant')
 /** Takes a few seconds. */
 export const getLinks = () => invoke<Links>('get_links')
-export const setAssistant = (enabled: boolean, ask: boolean, check: Every) => invoke<void>('set_assistant', { enabled, ask, check })
-export const listTodos = () => invoke<{ todos: Todo[]; last_check: number | null }>('list_todos')
+export const setAssistant = (enabled: boolean, ask: boolean, check: Every, here: boolean) => invoke<void>('set_assistant', { enabled, ask, check, here })
+export const listTodos = () => invoke<Todos>('list_todos')
 export const setTodoState = (id: number, state: 'open' | 'done' | 'dismissed') => invoke<void>('set_todo_state', { id, state })
 /** Answers with what the check said, or "nothing new". */
 export const checkNow = () => invoke<string>('check_now')

@@ -1,0 +1,282 @@
+<script lang="ts">
+  import { onMount } from 'svelte'
+  import { checkNow, listTodos, onTodosChanged, setTodoState, type Todo, type Todos } from './api'
+  import { attempt, session } from './session.svelte'
+
+  const CATEGORIES = [
+    ['reminder', 'Reminders'],
+    ['everyday', 'Everyday'],
+    ['ESN', 'ESN'],
+  ] as const
+  const STATUS = { open: 'Open', probably_done: 'Probably done', done: 'Done', dismissed: 'Dismissed' } as const
+
+  let got = $state.raw<Todos | null>(null)
+  let checking = $state(false)
+  let now = $state(Date.now())
+
+  const todos = $derived(got?.todos ?? [])
+  const open = $derived(todos.filter((t) => t.state === 'open'))
+  const probably = $derived(todos.filter((t) => t.state === 'probably_done'))
+  const closed = $derived(todos.filter((t) => t.state === 'done' || t.state === 'dismissed').sort((a, b) => b.changed - a.changed))
+  const sections = $derived([
+    { title: 'Check these', items: probably, closed: false },
+    ...CATEGORIES.map(([category, title]) => ({ title, items: open.filter((t) => t.category === category), closed: false })),
+    { title: 'Other', items: open.filter((t) => !CATEGORIES.some(([c]) => c === t.category)), closed: false },
+    { title: 'Done lately', items: closed, closed: true },
+  ].filter((s) => s.items.length))
+
+  async function refresh() {
+    got = (await attempt('Could not read the to-dos', listTodos)) ?? got
+  }
+
+  onMount(() => {
+    refresh()
+    const stop = onTodosChanged(refresh)
+    // Keeps "overdue" and the next check right while the view stays open.
+    const tick = setInterval(() => (now = Date.now()), 60_000)
+    return () => {
+      clearInterval(tick)
+      stop.then((f) => f())
+    }
+  })
+
+  async function set(todo: Todo, state: 'open' | 'done' | 'dismissed') {
+    await attempt('Could not change the to-do', () => setTodoState(todo.id, state))
+    await refresh()
+  }
+
+  async function check() {
+    checking = true
+    const said = await attempt('The check failed', checkNow)
+    checking = false
+    if (said === 'nothing new') session.tell('Nothing new in your chat')
+    else if (said) session.tell('To-dos checked')
+    await refresh()
+  }
+
+  const two = (n: number) => String(n).padStart(2, '0')
+  const clock = (d: Date) => `${two(d.getHours())}:${two(d.getMinutes())}`
+  const words = (d: Date) => d.toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' }).replace(',', '')
+  const at = (ts: number) => {
+    const d = new Date(ts * 1000)
+    return `${words(d)} ${clock(d)}`
+  }
+  /** The due time as a date, at the end of the day when it has no time. */
+  function dueDate(due: string) {
+    const [day, time] = due.split('T')
+    const [y, m, d] = day.split('-').map(Number)
+    const [h, min] = (time ?? '23:59').split(':').map(Number)
+    return new Date(y, m - 1, d, h, min)
+  }
+  const dueText = (due: string) => {
+    const d = dueDate(due)
+    return due.includes('T') ? `${words(d)} ${clock(d)}` : words(d)
+  }
+  const overdue = (t: Todo) => !!t.due && (t.state === 'open' || t.state === 'probably_done') && dueDate(t.due).getTime() < now
+
+  /** When the next check may run: it only does with something new, between 9 and 19. */
+  const next = $derived.by(() => {
+    if (!got) return ''
+    if (!got.enabled || !got.here || got.every === 'never') return 'Checks are off on this PC'
+    if (got.checking || checking) return 'Checking now…'
+    const gap = got.every === 'hour' ? 55 : 115
+    const at = new Date(Math.max(now, ((got.last_check ?? 0) + gap * 60) * 1000))
+    if (at.getHours() >= 19) at.setDate(at.getDate() + 1)
+    if (at.getHours() >= 19 || at.getHours() < 9) at.setHours(9, 0, 0, 0)
+    return `Next check after ${clock(at)}, if you wrote something`
+  })
+</script>
+
+<section class="board" aria-labelledby="board">
+  <header>
+    <div>
+      <h1 id="board">To-dos</h1>
+      <p class="summary">
+        {open.length} open{#if probably.length}, {probably.length} to check{/if}
+        {#if got?.last_check}<span>Last check {clock(new Date(got.last_check * 1000))}</span>{/if}
+        <span>{next}</span>
+      </p>
+    </div>
+    <button class="primary" disabled={checking || got?.checking} onclick={check}>{checking ? 'Checking…' : 'Check now'}</button>
+  </header>
+
+  <div class="list">
+    {#each sections as { title, items, closed } (title)}
+      <section class:closed>
+        <h2>{title}</h2>
+        <ul>
+          {#each items as todo (todo.id)}
+            <li class={todo.state}>
+              <div class="main">
+                <span class="what">{todo.text}</span>
+                <span class="status">{STATUS[todo.state]}</span>
+              </div>
+              <div class="meta">
+                {#if todo.due}
+                  {#if overdue(todo)}<span class="overdue">Overdue: {dueText(todo.due)}</span>
+                  {:else}<span>Due {dueText(todo.due)}</span>{/if}
+                {/if}
+                <span>Added {at(todo.created)}</span>
+                {#if todo.state === 'done'}<span>Done {at(todo.changed)}</span>{/if}
+                {#if todo.state === 'dismissed'}<span>Dismissed {at(todo.changed)}</span>{/if}
+              </div>
+              {#if todo.state === 'probably_done'}<p class="evidence">Probably done: {todo.evidence}</p>{/if}
+              <div class="acts">
+                {#if closed}
+                  <button onclick={() => set(todo, 'open')}>Reopen</button>
+                {:else}
+                  <button onclick={() => set(todo, 'done')}>Done</button>
+                  {#if todo.state === 'probably_done'}
+                    <button onclick={() => set(todo, 'open')}>Not done</button>
+                  {:else}
+                    <button onclick={() => set(todo, 'dismissed')}>Dismiss</button>
+                  {/if}
+                {/if}
+              </div>
+            </li>
+          {/each}
+        </ul>
+      </section>
+    {:else}
+      {#if got}<p class="empty">Nothing to do. Write in your own chat and the next check adds it.</p>{/if}
+    {/each}
+  </div>
+</section>
+
+<style>
+  .board {
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+    min-height: 0;
+  }
+  header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    padding: 28px 40px 20px;
+    border-bottom: 1px solid var(--shelf);
+  }
+  h1 {
+    margin: 0;
+    font: 600 30px var(--name-font);
+  }
+  .summary {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 18px;
+    margin: 6px 0 0;
+    color: var(--quiet);
+  }
+  .list {
+    flex: 1;
+    overflow-y: auto;
+    padding: 8px 40px 40px;
+  }
+  .list > section,
+  .list > .empty {
+    max-width: 820px;
+  }
+  h2 {
+    margin: 26px 0 10px;
+    color: var(--green-ink);
+    font: 600 15px var(--name-font);
+  }
+  ul {
+    display: grid;
+    gap: 8px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  li {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    gap: 4px 16px;
+    padding: 12px 14px 12px 16px;
+    border: 1px solid var(--shelf);
+    border-left: 4px solid var(--green);
+    border-radius: 10px;
+    background: var(--hover);
+  }
+  .main {
+    display: flex;
+    align-items: baseline;
+    gap: 12px;
+    min-width: 0;
+  }
+  .what {
+    font-size: 17px;
+    overflow-wrap: anywhere;
+  }
+  .status {
+    flex: none;
+    padding: 1px 9px;
+    border-radius: 999px;
+    background: var(--open);
+    color: var(--green-ink);
+    font-size: 12px;
+    font-weight: 600;
+  }
+  .meta {
+    grid-column: 1;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 2px 16px;
+    color: var(--quiet);
+    font-size: 13px;
+  }
+  .overdue {
+    color: var(--danger);
+    font-weight: 600;
+  }
+  .evidence {
+    grid-column: 1;
+    margin: 2px 0 0;
+    color: var(--ink);
+    font-size: 14px;
+    font-style: italic;
+    opacity: 0.8;
+  }
+  .acts {
+    grid-row: 1 / span 3;
+    grid-column: 2;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+  }
+  .acts button {
+    padding: 6px 12px;
+    border-radius: 8px;
+    color: var(--green-ink);
+    font-weight: 600;
+  }
+  .acts button:hover {
+    background: var(--open);
+  }
+  li.probably_done {
+    border-left-color: #d8a93b;
+  }
+  li.probably_done .status {
+    background: color-mix(in srgb, #d8a93b 18%, transparent);
+    color: #e9bf5c;
+  }
+  .closed li {
+    border-left-color: var(--shelf);
+    opacity: 0.65;
+  }
+  .closed .what {
+    text-decoration: line-through;
+    text-decoration-color: var(--quiet);
+  }
+  .closed .status {
+    background: var(--shelf);
+    color: var(--quiet);
+  }
+  .empty {
+    margin-top: 32px;
+    color: var(--quiet);
+    font-size: 17px;
+  }
+</style>

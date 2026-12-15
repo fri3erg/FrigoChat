@@ -126,10 +126,17 @@ function change(jid: string, to: Partial<Chat>) {
 }
 
 const pinned: Record<string, string | null> = {}
-const assistant = { enabled: false, ask: false, check: 'hour', code: 'not_added', desktop: 'not_added' }
+const assistant = { enabled: true, ask: false, check: 'hour', here: true, code: 'not_added', desktop: 'not_added' }
+const ago = (secs: number) => Math.floor(Date.now() / 1000) - secs
+const day = (offset: number, time: string) => {
+  const d = new Date(Date.now() + offset * 86_400_000)
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}T${time}`
+}
 let todos: Todo[] = [
-  { id: 1, text: 'Call the plumber', category: 'everyday', due: '2026-12-15T18:00', state: 'open', evidence: null, created: 1 },
-  { id: 2, text: 'Buy milk', category: 'everyday', due: null, state: 'probably_done', evidence: 'Ada said she bought it', created: 2 },
+  { id: 1, text: 'Call the plumber', category: 'everyday', due: day(1, '18:00'), state: 'open', evidence: null, created: ago(7200), changed: ago(7200) },
+  { id: 2, text: 'Buy milk', category: 'everyday', due: null, state: 'probably_done', evidence: 'Ada said she bought it', created: ago(90_000), changed: ago(3600) },
+  { id: 3, text: 'Dentist appointment', category: 'reminder', due: day(-1, '10:00'), state: 'open', evidence: null, created: ago(200_000), changed: ago(200_000) },
+  { id: 4, text: 'Pay the rent', category: 'everyday', due: null, state: 'done', evidence: null, created: ago(300_000), changed: ago(5400) },
 ]
 
 mockWindows('main')
@@ -156,11 +163,11 @@ mockIPC(
       case 'set_archived': return change(args.chat, { archived: args.archived, pinned: false })
       case 'set_muted': return change(args.chat, { muted: args.until !== 0 })
       case 'get_gallery': return (store[args.chat] ?? []).filter((m) => (args.gallery === 'files' ? ['document'] : ['image', 'video']).includes(m.kind.type)).reverse()
-      case 'get_assistant': return { enabled: assistant.enabled, ask: assistant.ask, check: assistant.check }
-      case 'list_todos': return { todos: todos.map((t) => ({ ...t })), last_check: Math.floor(Date.now() / 1000) - 1800 }
+      case 'get_assistant': return { enabled: assistant.enabled, ask: assistant.ask, check: assistant.check, here: assistant.here }
+      case 'list_todos': return { todos: todos.map((t) => ({ ...t })), last_check: ago(1800), checking: false, enabled: assistant.enabled, here: assistant.here, every: assistant.check }
       case 'set_todo_state':
-        todos = args.state === 'open' ? todos.map((t) => (t.id === args.id ? { ...t, state: 'open', evidence: null } : t)) : todos.filter((t) => t.id !== args.id)
-        return
+        todos = todos.map((t) => (t.id === args.id ? { ...t, state: args.state, evidence: null, changed: ago(0) } : t))
+        return void emit('todos_changed')
       case 'check_now': return 'nothing new'
       case 'get_links': return { code: assistant.code, desktop: assistant.desktop }
       case 'set_assistant': return void Object.assign(assistant, args)

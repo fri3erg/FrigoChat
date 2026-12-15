@@ -1,11 +1,11 @@
 <script lang="ts">
+  import { onMount } from 'svelte'
   import { VList } from 'virtua/svelte'
-  import { leaveGroup, logout, reconnect, searchMessages, setArchived, setMuted, setPinned, type Chat, type Jid, type MessageView } from './api'
+  import { leaveGroup, listTodos, logout, onTodosChanged, reconnect, searchMessages, setArchived, setMuted, setPinned, type Chat, type Jid, type MessageView } from './api'
   import Assistant from './Assistant.svelte'
   import Avatar from './Avatar.svelte'
   import { excerpt } from './excerpt'
   import CleanUp from './CleanUp.svelte'
-  import Todos from './Todos.svelte'
   import { job } from './job.svelte'
   import Menu, { type Item } from './Menu.svelte'
   import Question from './Question.svelte'
@@ -26,8 +26,11 @@
     offline: string | null
     onopen: (chat: Jid) => void
     onmessage: (message: MessageView) => void
+    /** Whether the to-dos are shown instead of a chat. */
+    todos: boolean
+    ontodos: () => void
   }
-  let { chats, all, drafted, archive = $bindable(), open, filter = $bindable(), offline, onopen, onmessage }: Props = $props()
+  let { chats, all, drafted, archive = $bindable(), open, filter = $bindable(), offline, onopen, onmessage, todos, ontodos }: Props = $props()
 
   let field: HTMLInputElement
   /** The chats come first, so a chat has the same place here as in `chats`. */
@@ -64,7 +67,16 @@
   let question = $state<Question>()
   let cleanUp = $state<CleanUp>()
   let assistant = $state<Assistant>()
-  let todos = $state<Todos>()
+  let todoCount = $state(0)
+  async function countTodos() {
+    const got = await listTodos().catch(() => null)
+    if (got) todoCount = got.todos.filter((t) => t.state === 'open' || t.state === 'probably_done').length
+  }
+  onMount(() => {
+    countTodos()
+    const stop = onTodosChanged(countTodos)
+    return () => void stop.then((f) => f())
+  })
 
   const archived = $derived(all.filter((c) => c.archived).length)
 
@@ -122,7 +134,7 @@
 
   function mainMenu(e: MouseEvent) {
     menu?.show(e, [
-      { label: 'To-dos…', act: () => todos?.show() },
+      { label: 'To-dos', act: ontodos },
       { label: 'Assistant…', act: () => assistant?.show() },
       { label: 'Clean up old chats…', act: () => cleanUp?.show() },
       { label: 'Unlink this PC…', act: unlink },
@@ -151,6 +163,12 @@
         }}
       />
     </label>
+    <button class="icon todos" class:on={todos} title="To-dos" aria-label="To-dos{todoCount ? `, ${todoCount} open` : ''}" onclick={ontodos}>
+      <svg viewBox="0 0 24 24" width="21" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <path d="m4 6.5 1.6 1.6L8.5 5.2M4 12.5l1.6 1.6 2.9-2.9M4 18.5l1.6 1.6 2.9-2.9M12 7h8M12 13h8M12 19h8" />
+      </svg>
+      {#if todoCount}<span class="badge">{todoCount}</span>{/if}
+    </button>
     <button class="icon" title="Menu" aria-label="Menu" aria-haspopup="menu" onclick={mainMenu}>
       <svg viewBox="0 0 24 24" width="20" fill="currentColor">
         <circle cx="12" cy="5" r="1.9" /><circle cx="12" cy="12" r="1.9" /><circle cx="12" cy="19" r="1.9" />
@@ -244,9 +262,30 @@
 <Question bind:this={question} />
 <CleanUp bind:this={cleanUp} chats={all} />
 <Assistant bind:this={assistant} />
-<Todos bind:this={todos} />
 
 <style>
+  .todos {
+    position: relative;
+  }
+  .todos.on {
+    background: var(--open);
+    color: var(--green-ink);
+  }
+  .badge {
+    position: absolute;
+    top: 1px;
+    right: 0;
+    min-width: 17px;
+    height: 17px;
+    padding: 0 4px;
+    border-radius: 9px;
+    background: var(--green);
+    color: var(--on-green);
+    font-size: 11px;
+    font-weight: 700;
+    line-height: 17px;
+    text-align: center;
+  }
   nav {
     display: flex;
     flex-direction: column;

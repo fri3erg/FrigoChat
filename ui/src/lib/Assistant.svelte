@@ -33,9 +33,9 @@
 
   async function set(change: Partial<Assistant>) {
     if (!now || saving) return
-    const { enabled, ask, check } = { ...now, ...change }
+    const { enabled, ask, check, here } = { ...now, ...change }
     saving = true
-    await attempt('Could not change the settings', () => setAssistant(enabled, ask, check))
+    await attempt('Could not change the settings', () => setAssistant(enabled, ask, check, here))
     await refresh()
     saving = false
   }
@@ -91,9 +91,14 @@
       <input type="checkbox" role="switch" checked={now.ask} disabled={!now.enabled || saving} onchange={(e) => set({ ask: e.currentTarget.checked })} />
       <span>Ask me before each send</span>
     </label>
+    <label class="switch">
+      <input type="checkbox" role="switch" checked={now.here} disabled={!now.enabled || saving} onchange={(e) => set({ here: e.currentTarget.checked })} />
+      <span>Run the to-do check on this PC</span>
+    </label>
+    <p>Turn it on on one PC only, your main one. Each PC keeps its own to-do list.</p>
     <label class="every">
       <span>To-do check</span>
-      <select value={now.check} disabled={!now.enabled || saving} onchange={(e) => set({ check: e.currentTarget.value as Every })}>
+      <select value={now.check} disabled={!now.enabled || !now.here || saving} onchange={(e) => set({ check: e.currentTarget.value as Every })}>
         <option value="hour">Every hour</option>
         <option value="two_hours">Every two hours</option>
         <option value="never">Never</option>
