@@ -149,6 +149,16 @@ pub(crate) fn is_yes(text: &str) -> bool {
     YES.contains(&answer.as_str())
 }
 
+/// Written by FrigoChat as the assistant: a 🤖 at the start is not enough, anybody could type one.
+fn ours(m: &Message) -> bool {
+    asked(m) && m.origin == Some(Origin::Assistant) && !m.edited && !m.forwarded
+}
+
+/// What may be shown to Claude as the conversation: the user's own words and the assistant's.
+fn trusted(m: &Message) -> bool {
+    counted(m) || ours(m)
+}
+
 /// Written by the user on their phone or in this FrigoChat, in their own words.
 fn counted(m: &Message) -> bool {
     // An edit can come from any linked device: an edited message never counts.
@@ -524,7 +534,7 @@ impl Agent {
         let since = unix_now() - CONTEXT_SECS;
         let line = |m: &Message| {
             let text = m.text.as_deref().unwrap_or_default().replace('\n', " ⏎ ");
-            match asked(m) {
+            match ours(m) {
                 true => format!(
                     "{} 🤖: {}",
                     time(m.ts),
@@ -538,14 +548,18 @@ impl Agent {
             .unwrap_or_default()
             .into_iter()
             .map(|v| v.message)
-            .filter(|m| m.ts >= since && m.id != found.message.id && (counted(m) || asked(m)))
+            .filter(|m| m.ts >= since && m.id != found.message.id && trusted(m))
             .map(|m| line(&m))
             .collect();
         let recent = &recent[recent.len().saturating_sub(CONTEXT_MESSAGES)..];
         let quoted = (found.message.quoted_id.as_deref())
             .zip(self.runtime.own_address())
             .and_then(|(id, own)| self.runtime.message(&own, id).ok().flatten())
-            .map(|v| format!("\nIt replies to: {}", line(&v.message)))
+            .map(|v| match trusted(&v.message) {
+                true => format!("\nIt replies to: {}", line(&v.message)),
+                // Somebody else could have written it: its words are not shown as the user's.
+                false => "\nIt replies to a message not written by the user on their phone or this PC (not shown).".into(),
+            })
             .unwrap_or_default();
         let what = match found.kind {
             Kind::New => "The request",
@@ -615,6 +629,10 @@ impl Agent {
             Ok(None) => {
                 self.say(&own, "🤖 That took more than 5 minutes, so I stopped it. Try again, perhaps in smaller steps.")?;
                 "timed out".to_string()
+            }
+            Err(e) if e.to_string().contains("stopped by the user") => {
+                self.say(&own, "🤖 Stopped, as you asked.")?;
+                "stopped".to_string()
             }
             Err(e) => {
                 let why = match e.to_string().contains("Claude Code not found") {

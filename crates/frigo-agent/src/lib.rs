@@ -98,6 +98,8 @@ pub struct Agent {
     checking: std::sync::atomic::AtomicBool,
     /// The token of the check that is running.
     check_token: std::sync::Mutex<Option<String>>,
+    /// Told to end the Claude that runs.
+    stop: tokio::sync::Notify,
     /// Who that token belongs to.
     token_caller: std::sync::Mutex<Caller>,
 }
@@ -123,6 +125,7 @@ impl Agent {
             talk: std::sync::Mutex::default(),
             check_token: std::sync::Mutex::default(),
             token_caller: std::sync::Mutex::new(Caller::Check),
+            stop: tokio::sync::Notify::new(),
             checking: std::sync::atomic::AtomicBool::new(false),
         })
     }

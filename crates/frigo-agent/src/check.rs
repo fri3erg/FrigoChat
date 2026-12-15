@@ -146,6 +146,11 @@ impl Agent {
         Some((running, self.start_token(caller)))
     }
 
+    /// Ends the Claude that runs now, a request or the check. Nothing is kept for a later one.
+    pub fn stop_claude(&self) {
+        self.stop.notify_waiters();
+    }
+
     /// Whether a check is running.
     pub fn checking(&self) -> bool {
         self.checking.load(Ordering::SeqCst)
@@ -219,7 +224,11 @@ impl Agent {
             let mut writer = child.stdin.take().context("no input")?;
             writer.write_all(input.as_bytes()).await?;
             drop(writer);
-            match tokio::time::timeout(TAKES_AT_MOST, child.wait_with_output()).await {
+            let waited = tokio::select! {
+                waited = tokio::time::timeout(TAKES_AT_MOST, child.wait_with_output()) => waited,
+                () = self.stop.notified() => anyhow::bail!("stopped by the user"),
+            };
+            match waited {
                 Ok(output) => {
                     let output = output?;
                     ensure!(

@@ -168,6 +168,8 @@ mockIPC(
       case 'set_todo_state':
         todos = todos.map((t) => (t.id === args.id ? { ...t, state: args.state, evidence: null, changed: ago(0) } : t))
         return void emit('todos_changed')
+      case 'claude_running': return true
+      case 'stop_claude': return
       case 'check_now': return 'nothing new'
       case 'get_links': return { code: assistant.code, desktop: assistant.desktop }
       case 'set_assistant': return void Object.assign(assistant, args)

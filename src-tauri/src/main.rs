@@ -60,6 +60,8 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::check_now,
+            commands::claude_running,
+            commands::stop_claude,
             commands::list_todos,
             commands::set_todo_state,
             commands::get_status,

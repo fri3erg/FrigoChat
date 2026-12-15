@@ -4,7 +4,7 @@ use anyhow::{Context, Result, bail, ensure};
 use chrono::{DateTime, Local, NaiveDate, NaiveDateTime};
 use frigo_core::db::todos::{self, NewTodo, State, Todo};
 use frigo_core::db::{kv, messages};
-use frigo_core::model::{Jid, Message, MessageKind};
+use frigo_core::model::{Jid, Message, MessageKind, Origin};
 use frigo_core::placeholder::display_text;
 use frigo_core::unix_now;
 use serde::Deserialize;
@@ -87,6 +87,7 @@ struct Done {
 /// A message the assistant wrote: a question of the check, or an answer to a request.
 pub(crate) fn asked(m: &Message) -> bool {
     m.from_me
+        && m.origin == Some(Origin::Assistant)
         && m.text
             .as_deref()
             .unwrap_or_default()
@@ -101,7 +102,9 @@ fn offered(m: &Message) -> bool {
         .is_some_and(|start| start.eq_ignore_ascii_case("@claude"));
     let unseen = matches!(&m.kind, MessageKind::Deleted)
         || matches!(&m.kind, MessageKind::Unsupported { type_name } if type_name == "view_once");
-    !(request || text.starts_with('🤖') || unseen)
+    // Only the phone and this FrigoChat: another linked device may be somebody else's.
+    let theirs = matches!(m.origin, Some(Origin::Phone | Origin::Here));
+    theirs && !(request || text.starts_with('🤖') || unseen)
 }
 
 fn cut(text: &str) -> String {
@@ -456,7 +459,7 @@ impl Agent {
                 item.source
             );
             ensure!(
-                source.from_me,
+                source.from_me && matches!(source.origin, Some(Origin::Phone | Origin::Here)),
                 "to-do t{}: only the user's own message can mark it done",
                 item.id
             );

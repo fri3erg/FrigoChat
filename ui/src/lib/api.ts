@@ -161,6 +161,9 @@ export const getAssistant = () => invoke<Assistant>('get_assistant')
 /** Takes a few seconds. */
 export const getLinks = () => invoke<Links>('get_links')
 export const setAssistant = (enabled: boolean, ask: boolean, check: Every, here: boolean) => invoke<void>('set_assistant', { enabled, ask, check, here })
+/** Whether Claude works on a request or the to-do check now. */
+export const claudeRunning = () => invoke<boolean>('claude_running')
+export const stopClaude = () => invoke<void>('stop_claude')
 export const listTodos = () => invoke<Todos>('list_todos')
 export const setTodoState = (id: number, state: 'open' | 'done' | 'dismissed') => invoke<void>('set_todo_state', { id, state })
 /** Answers with what the check said, or "nothing new". */

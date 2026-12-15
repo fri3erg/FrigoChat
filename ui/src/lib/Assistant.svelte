@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { addToClaude, getActivity, getAssistant, getLinks, setAssistant, type Activity, type Assistant, type Every, type Links } from './api'
+  import { addToClaude, claudeRunning, getActivity, stopClaude, getAssistant, getLinks, setAssistant, type Activity, type Assistant, type Every, type Links } from './api'
   import { attempt } from './session.svelte'
   import { listTime } from './time'
 
@@ -16,6 +16,20 @@
   let adding = $state<string | null>(null)
   /** What adding led to, by program. */
   let notes = $state<Record<string, string>>({})
+
+  /** Whether Claude works on a request or the check now; looked at while this is open. */
+  let running = $state(false)
+  $effect(() => {
+    const look = () => claudeRunning().then((r) => (running = r)).catch(() => {})
+    look()
+    const timer = setInterval(() => box?.open && look(), 2000)
+    return () => clearInterval(timer)
+  })
+
+  async function stop() {
+    await attempt('Could not stop it', stopClaude)
+    running = false
+  }
 
   export function show() {
     notes = {}
@@ -72,6 +86,9 @@
     apply: 'To-do check saved',
     check: 'To-do check',
     ask: 'To-do check asked you',
+    request: 'Request from your chat',
+    confirmed: 'Sent what you confirmed',
+    refused: 'Refused a request',
   }
   const said = (a: Activity) =>
     [`${ACTIONS[a.action] ?? a.action}${a.name ? ` “${a.name}”` : ''}`, a.detail, ['ok', 'done'].includes(a.result) ? '' : a.result].filter(Boolean).join(', ')
@@ -123,6 +140,12 @@
       </div>
     {/each}
 
+    {#if running}
+      <div class="running" role="status">
+        <span>Claude is working on a request or the to-do check.</span>
+        <button onclick={stop}>Stop</button>
+      </div>
+    {/if}
     <h3>Activity</h3>
     {#if activity.length}
       <ul>
@@ -145,6 +168,22 @@
     display: flex;
     flex-direction: column;
     max-height: calc(100vh - 40px);
+  }
+  .running {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    margin-top: 18px;
+    padding: 10px 12px;
+    border-radius: 10px;
+    background: var(--open);
+  }
+  .running button {
+    padding: 5px 14px;
+    border-radius: 8px;
+    color: var(--danger);
+    font-weight: 600;
   }
   .every {
     display: flex;

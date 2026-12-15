@@ -359,6 +359,18 @@ pub async fn set_todo_state(
     Ok(())
 }
 
+/// Whether Claude is working on a request or the check right now.
+#[tauri::command]
+pub fn claude_running(agent: State<'_, Arc<Agent>>) -> bool {
+    agent.checking()
+}
+
+/// Ends the request or check that runs now.
+#[tauri::command]
+pub fn stop_claude(agent: State<'_, Arc<Agent>>) {
+    agent.stop_claude();
+}
+
 /// Runs the to-do check now, whatever the time and setting, if the own chat has something new.
 #[tauri::command]
 pub async fn check_now(app: tauri::AppHandle, agent: State<'_, Arc<Agent>>) -> Answer<String> {

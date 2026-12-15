@@ -9,7 +9,16 @@ const ME: &str = "me@s.whatsapp.net";
 fn mine(id: &str, words: &str, ago: i64) -> Message {
     Message {
         from_me: true,
+        origin: Some(frigo_core::model::Origin::Phone),
         ..text(id, ME, words, unix_now() - ago)
+    }
+}
+
+/// A question the check wrote.
+fn bot(id: &str, words: &str, ago: i64) -> Message {
+    Message {
+        origin: Some(frigo_core::model::Origin::Assistant),
+        ..mine(id, words, ago)
     }
 }
 
@@ -440,7 +449,7 @@ async fn its_questions_are_shown_but_start_nothing() {
     app.agent
         .apply(&format!(r#"{{"batch":{}}}"#, batch(&inbox)))
         .unwrap();
-    store(&app, mine("2", "🤖 Which Marco?", 90));
+    store(&app, bot("2", "🤖 Which Marco?", 90));
     assert!(!app.agent.has_new().unwrap());
     assert_eq!(app.agent.inbox().unwrap(), "nothing new");
     store(&app, mine("3", "quello del calcetto", 60));
@@ -454,7 +463,7 @@ fn a_question_cannot_mark_a_todo_done() {
     let app = TestApp::new(vec![mine("1", "buy milk", 120)]);
     on(&app);
     let (id, _) = with_todo(&app, "buy milk");
-    store(&app, mine("2", "🤖 Did you buy the milk?", 90));
+    store(&app, bot("2", "🤖 Did you buy the milk?", 90));
     store(&app, mine("3", "not yet", 60));
     let inbox = app.agent.inbox().unwrap();
     let changes = format!(
@@ -557,4 +566,14 @@ fn an_update_needs_text_and_trims_it() {
         todos::get(&app.conn(), id).unwrap().unwrap().text,
         "Buy 2 l of milk"
     );
+}
+
+#[test]
+fn the_check_ignores_other_devices() {
+    let app = TestApp::new(vec![Message {
+        origin: Some(frigo_core::model::Origin::Other),
+        ..mine("1", "buy milk", 60)
+    }]);
+    on(&app);
+    assert_eq!(app.agent.inbox().unwrap(), "nothing new");
 }
