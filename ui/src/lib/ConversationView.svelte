@@ -9,6 +9,7 @@
   import MessageBubble from './MessageBubble.svelte'
   import { session, type ShowEmojis } from './session.svelte'
   import { dayLabel } from './time'
+  import { firstUnread, newSince } from './unread'
 
   interface Props {
     chat: Chat
@@ -17,6 +18,10 @@
     selected: string | null
     /** The message that was clicked: the next Ctrl+Space replies to it. */
     clicked: string | null
+    /** The message a search just went to. */
+    found: string | null
+    /** How many messages were unread when the chat was opened. */
+    unread: number
     searching: boolean
     onclicked: (message: MessageView) => void
     onsearch: (open: boolean) => void
@@ -26,7 +31,7 @@
     onview: (src: string) => void
     onemoji: ShowEmojis
   }
-  let { chat, conversation, selected, clicked, searching, onclicked, onsearch, ongo, onmedia, onreply, onview, onemoji }: Props = $props()
+  let { chat, conversation, selected, clicked, found, unread, searching, onclicked, onsearch, ongo, onmedia, onreply, onview, onemoji }: Props = $props()
 
   interface Row {
     message: MessageView
@@ -109,12 +114,37 @@
     untrack(stay)
   })
 
+  /** The new messages line: before the oldest message that was unread on opening. Fixed once the chat has loaded. */
+  let unreadFrom = $state<string | null>(null)
+  let placed = false
+  /** The newest message the user saw at the bottom: the jump down button counts what came after it. */
+  let seen = $state<string | null>(null)
+  const fresh = $derived(atBottom ? 0 : newSince(conversation.messages, seen))
+  $effect(() => {
+    if (atBottom) seen = conversation.messages.at(-1)?.id ?? null
+  })
+
   $effect(() => {
     conversation.messages
     untrack(() => {
+      if (!placed && conversation.messages.length) {
+        placed = true
+        unreadFrom = firstUnread(conversation.messages, unread)
+        // Opens at the line, so the first new message is the first thing read.
+        if (unreadFrom) return toLine(unreadFrom)
+      }
       if (!conversation.grewAtTop) stay()
     })
   })
+
+  async function toLine(id: string) {
+    for (let i = 0; i < 3; i++) {
+      await tick()
+      const index = rows.findIndex((r) => r.message.id === id)
+      if (index >= 0) list?.scrollToIndex(index, { align: 'start', offset: -40 })
+      await new Promise(requestAnimationFrame)
+    }
+  }
 </script>
 
 <section aria-label="Messages">
@@ -151,12 +181,14 @@
     <Virtualizer bind:this={list} data={rows} getKey={(r) => r.message.id} scrollRef={scroller} shift={conversation.grewAtTop} onscroll={scrolled}>
       {#snippet children({ message, day, first }, index)}
         {#if day}<div class="shelf"><span>{day}</span></div>{/if}
+        {#if message.id === unreadFrom}<div class="shelf unread-line"><span>{unread === 1 ? '1 unread message' : `${unread} unread messages`}</span></div>{/if}
         <div class:first class:last={index === rows.length - 1}>
           <MessageBubble
             {message}
             showName={chat.is_group && !message.from_me && first}
             selected={message.id === selected}
             clicked={message.id === clicked}
+            found={message.id === found}
             onclicked={() => onclicked(message)}
             onreply={() => onreply(message)}
             {onview}
@@ -172,6 +204,7 @@
       <svg viewBox="0 0 24 24" width="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
         <path d="m6 9 6 6 6-6" />
       </svg>
+      {#if fresh}<span class="fresh" aria-label="{fresh} new">{fresh > 99 ? '99+' : fresh}</span>{/if}
     </button>
   {/if}
 </section>
@@ -258,6 +291,28 @@
     height: 3px;
     border-radius: 2px;
     background: var(--shelf);
+  }
+  .unread-line {
+    color: var(--green-ink);
+    font-weight: 600;
+  }
+  .unread-line::before,
+  .unread-line::after {
+    background: var(--green);
+  }
+  .fresh {
+    position: absolute;
+    top: -7px;
+    right: -5px;
+    min-width: 21px;
+    height: 21px;
+    padding: 0 6px;
+    border-radius: 11px;
+    background: var(--green);
+    color: var(--on-green);
+    font: 600 12px/21px var(--name-font);
+    font-variant-numeric: tabular-nums;
+    text-align: center;
   }
   .down {
     position: absolute;

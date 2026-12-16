@@ -1,9 +1,10 @@
 <script lang="ts">
   import { openLink } from './api'
   import { attempt } from './session.svelte'
-  import { parse } from './text'
+  import { marks, parse } from './text'
 
-  let { text }: { text: string } = $props()
+  /** `mark`: words to mark, as a search found them. */
+  let { text, mark = '' }: { text: string; mark?: string } = $props()
 
   function follow(e: MouseEvent, url: string) {
     e.preventDefault()
@@ -13,11 +14,18 @@
 
 <!-- No line breaks between the pieces: they would show up as spaces. -->
 {#each parse(text) as p}{#if p.href}<a href={p.href} onclick={(e) => follow(e, p.href!)} onauxclick={(e) => follow(e, p.href!)}>{p.text}</a
-    >{:else if p.code}<code>{p.text}</code>{:else}<span class:bold={p.bold} class:italic={p.italic} class:strike={p.strike}>{p.text}</span>{/if}{/each}
+    >{:else if p.code}<code>{p.text}</code>{:else}<span class:bold={p.bold} class:italic={p.italic} class:strike={p.strike}
+      >{#if mark}{#each marks(p.text, mark) as m}{#if m.hit}<mark>{m.text}</mark>{:else}{m.text}{/if}{/each}{:else}{p.text}{/if}</span
+    >{/if}{/each}
 
 <style>
   a {
     color: var(--read);
+  }
+  mark {
+    border-radius: 3px;
+    background: light-dark(#ffe08a, #7a5a00);
+    color: inherit;
   }
   code {
     font-family: 'Cascadia Mono', Consolas, monospace;

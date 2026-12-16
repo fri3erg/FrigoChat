@@ -99,3 +99,27 @@ export function isOnlyEmoji(text: string): boolean {
   const signs = [...new Intl.Segmenter().segment(text)].map((s) => s.segment).filter((s) => s.trim())
   return signs.length > 0 && signs.length <= 3 && signs.every((s) => EMOJI.test(s))
 }
+
+/** One character as search compares it: without case and accents. */
+const fold = (c: string) => {
+  const f = c.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase()
+  return f.length === 1 ? f : c.toLowerCase().slice(0, 1) || c
+}
+
+/** `text` in pieces, with each search word of two letters or more marked, whatever its case and accents. */
+export function marks(text: string, query: string): { text: string; hit: boolean }[] {
+  const chars = Array.from(text)
+  const folded = chars.map(fold).join('')
+  const words = query.split(/\s+/).map((w) => Array.from(w).map(fold).join('')).filter((w) => w.length >= 2)
+  const hit = new Array<boolean>(chars.length).fill(false)
+  for (const word of words) {
+    for (let at = folded.indexOf(word); at >= 0; at = folded.indexOf(word, at + word.length)) hit.fill(true, at, at + word.length)
+  }
+  const pieces: { text: string; hit: boolean }[] = []
+  chars.forEach((c, i) => {
+    const last = pieces.at(-1)
+    if (last && last.hit === hit[i]) last.text += c
+    else pieces.push({ text: c, hit: hit[i] })
+  })
+  return pieces.length ? pieces : [{ text, hit: false }]
+}

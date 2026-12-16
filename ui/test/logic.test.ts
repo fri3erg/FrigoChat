@@ -7,7 +7,8 @@ import { searchEmojis, type Group } from '../src/lib/emojis.ts'
 import { excerpt } from '../src/lib/excerpt.ts'
 import { draftPreview, placed, replaceable } from '../src/lib/drafts.ts'
 import { mergeNewest } from '../src/lib/merge.ts'
-import { isOnlyEmoji, parse } from '../src/lib/text.ts'
+import { isOnlyEmoji, marks, parse } from '../src/lib/text.ts'
+import { firstUnread, newSince } from '../src/lib/unread.ts'
 import { dayLabel, listTime } from '../src/lib/time.ts'
 
 const at = (y: number, m: number, d: number, h = 12, min = 0) => new Date(y, m - 1, d, h, min).getTime() / 1000
@@ -149,4 +150,42 @@ test('the assistant replaces only a draft of its own that the user left as it wa
   const withFile = placed(box('from claude', ['C:\\a\\x.pdf']))
   withFile.files.pop()
   assert.ok(!replaceable(withFile))
+})
+
+test('search words are marked in a message, whatever their case and accents', () => {
+  assert.deepEqual(marks('Perché non vieni? PERCHE no', 'perche'), [
+    { text: 'Perché', hit: true },
+    { text: ' non vieni? ', hit: false },
+    { text: 'PERCHE', hit: true },
+    { text: ' no', hit: false },
+  ])
+  // Each word on its own, as the search finds them.
+  assert.deepEqual(marks('ci vediamo domani sera', 'sera domani'), [
+    { text: 'ci vediamo ', hit: false },
+    { text: 'domani', hit: true },
+    { text: ' ', hit: false },
+    { text: 'sera', hit: true },
+  ])
+  assert.deepEqual(marks('ciao', ''), [{ text: 'ciao', hit: false }])
+  assert.deepEqual(marks('a b', 'a'), [{ text: 'a b', hit: false }])
+})
+
+const m = (id: string, from_me = false) => ({ id, from_me })
+
+test('the new messages line goes before the oldest unread message from others', () => {
+  const chat = [m('1'), m('2'), m('3', true), m('4'), m('5')]
+  assert.equal(firstUnread(chat, 2), '4')
+  // The user's own messages from the phone don't count.
+  assert.equal(firstUnread(chat, 3), '2')
+  assert.equal(firstUnread(chat, 0), null)
+  // More unread than are loaded: from the oldest loaded.
+  assert.equal(firstUnread(chat, 50), '1')
+})
+
+test('the jump down button counts what others wrote since the user was at the bottom', () => {
+  const chat = [m('1'), m('2'), m('3', true), m('4')]
+  assert.equal(newSince(chat, '1'), 2)
+  assert.equal(newSince(chat, '4'), 0)
+  assert.equal(newSince(chat, null), 0)
+  assert.equal(newSince(chat, 'gone'), 0)
 })

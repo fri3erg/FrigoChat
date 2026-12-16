@@ -37,6 +37,8 @@
   let gallery = $state(false)
   /** A message that was searched for, marked for a moment. */
   let found = $state<string | null>(null)
+  /** How many messages of the open chat were unread when it was opened. */
+  let unreadAtOpen = $state(0)
   let photo = $state<string | null>(null)
   let dropping = $state(false)
 
@@ -161,6 +163,8 @@
     picked = found = clicked = null
     searching = false
     drafts[jid] ??= { text: '', quote: null, files: [] }
+    // Before opening: opening marks them read.
+    unreadAtOpen = chats.find((c) => c.jid === jid)?.unread ?? 0
     const conversation = new Conversation(jid)
     open = conversation
     await attempt('Could not open the chat', async () => {
@@ -356,7 +360,9 @@
             bind:this={view}
             {chat}
             conversation={open}
-            selected={picked ?? found}
+            selected={picked}
+            {found}
+            unread={unreadAtOpen}
             {clicked}
             {searching}
             onclicked={(message) => {

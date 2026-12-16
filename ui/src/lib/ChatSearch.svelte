@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte'
+  import { searched } from './searched.svelte'
   import { searchMessages, type Jid, type MessageView } from './api'
   import { attempt } from './session.svelte'
 
@@ -10,7 +11,10 @@
   }
   let { chat, ongo, onclose }: Props = $props()
 
-  onMount(focus)
+  onMount(() => {
+    focus()
+    return () => (searched.words = '')
+  })
 
   const MOST = 1000
   let field = $state<HTMLInputElement>()
@@ -26,6 +30,7 @@
 
   $effect(() => {
     const words = query.trim()
+    searched.words = words
     if (words.length < 2) {
       found = null
       return

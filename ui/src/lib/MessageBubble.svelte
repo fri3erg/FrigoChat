@@ -10,6 +10,7 @@
   import MediaView from './MediaView.svelte'
   import PollView from './PollView.svelte'
   import RichText from './RichText.svelte'
+  import { searched } from './searched.svelte'
   import { attempt, session, type ShowEmojis } from './session.svelte'
   import { isOnlyEmoji } from './text'
   import Ticks from './Ticks.svelte'
@@ -21,13 +22,15 @@
     showName: boolean
     selected: boolean
     clicked: boolean
+    /** Just gone to, from a search: shown for a moment. */
+    found: boolean
     onclicked: () => void
     onreply: () => void
     onview: (src: string) => void
     onemoji: ShowEmojis
     onsize: () => void
   }
-  let { message, showName, selected, clicked, onclicked, onreply, onview, onemoji, onsize }: Props = $props()
+  let { message, showName, selected, clicked, found, onclicked, onreply, onview, onemoji, onsize }: Props = $props()
 
   const kind = $derived(message.kind.type)
   const hasMedia = $derived(!!message.media && ['image', 'video', 'sticker', 'document', 'voice_note', 'audio'].includes(kind))
@@ -75,7 +78,7 @@
 <div class="row" class:mine={message.from_me}>
   <!-- With the keyboard, messages are picked with Ctrl+Space and the arrows. -->
   <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-  <div class="bubble" bind:this={bubble} class:bare class:clicked onclick={click} oncontextmenu={menu} class:selected class:reacted={reactions.length}>
+  <div class="bubble" bind:this={bubble} class:bare class:clicked class:found onclick={click} oncontextmenu={menu} class:selected class:reacted={reactions.length}>
     {#if showName}<div class="name" style:--hue={hue(message.sender)}>{message.sender_name}</div>{/if}
     {#if message.forwarded}<div class="forwarded">↪ Forwarded</div>{/if}
     {#if message.quoted_id}
@@ -95,7 +98,7 @@
       <!-- Audio from before FrigoChat kept what it needs to download it. -->
       <span class="text placeholder">{message.display}{kind === 'voice_note' || kind === 'audio' ? ' — open on phone' : ''}</span>
     {:else if hasText}
-      <span class="text" class:large><RichText text={message.display} /></span>
+      <span class="text" class:large><RichText text={message.display} mark={searched.words} /></span>
     {/if}
     <span class="meta">
       {#if message.status === 'failed'}
@@ -173,6 +176,25 @@
   }
   .bubble.clicked {
     box-shadow: 0 0 0 1.5px var(--green-ink);
+  }
+  /* Where a search led: a glow that fades, so the eye finds it. */
+  .bubble.found {
+    animation: found 2.4s ease-out;
+  }
+  @keyframes found {
+    0%,
+    35% {
+      box-shadow: 0 0 0 3px var(--green), 0 0 18px 4px light-dark(rgb(37 211 102 / 0.45), rgb(53 162 102 / 0.5));
+    }
+    100% {
+      box-shadow: 0 0 0 3px transparent, 0 0 18px 4px transparent;
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .bubble.found {
+      animation: none;
+      outline: 3px solid var(--green);
+    }
   }
   .bubble.selected {
     outline: 3px solid var(--green);
