@@ -3,7 +3,7 @@
   import { Virtualizer } from 'virtua/svelte'
   import type { Chat, MessageView } from './api'
   import ChatSearch from './ChatSearch.svelte'
-  import { getPinnedMessage } from './api'
+  import { getMessage, getPinnedMessage } from './api'
   import Avatar from './Avatar.svelte'
   import type { Conversation } from './conversation.svelte'
   import MessageBubble from './MessageBubble.svelte'
@@ -137,6 +137,13 @@
     })
   })
 
+  /** Goes to the message that `message` replies to, if this PC has it. */
+  async function toQuoted(message: MessageView) {
+    if (!message.quoted_id) return
+    const quoted = await getMessage(chat.jid, message.quoted_id).catch(() => null)
+    if (quoted) ongo(quoted)
+  }
+
   async function toLine(id: string) {
     for (let i = 0; i < 3; i++) {
       await tick()
@@ -189,6 +196,7 @@
             selected={message.id === selected}
             clicked={message.id === clicked}
             found={message.id === found}
+            onquote={() => toQuoted(message)}
             onclicked={() => onclicked(message)}
             onreply={() => onreply(message)}
             {onview}

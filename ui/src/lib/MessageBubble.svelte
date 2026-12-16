@@ -24,13 +24,15 @@
     clicked: boolean
     /** Just gone to, from a search: shown for a moment. */
     found: boolean
+    /** Goes to the message this one replies to. */
+    onquote?: () => void
     onclicked: () => void
     onreply: () => void
     onview: (src: string) => void
     onemoji: ShowEmojis
     onsize: () => void
   }
-  let { message, showName, selected, clicked, found, onclicked, onreply, onview, onemoji, onsize }: Props = $props()
+  let { message, showName, selected, clicked, found, onquote, onclicked, onreply, onview, onemoji, onsize }: Props = $props()
 
   const kind = $derived(message.kind.type)
   const hasMedia = $derived(!!message.media && ['image', 'video', 'sticker', 'document', 'voice_note', 'audio'].includes(kind))
@@ -84,14 +86,14 @@
     {#if showName}<div class="name" style:--hue={hue(message.sender)}>{message.sender_name}</div>{/if}
     {#if message.forwarded}<div class="forwarded">↪ Forwarded</div>{/if}
     {#if message.quoted_id}
-      <div class="quote">
-        {#if message.quoted}
+      {#if message.quoted}
+        <button type="button" class="quote" title="Go to this message" onclick={onquote}>
           <strong>{message.quoted.from_me ? 'You' : message.quoted.sender_name}</strong>
           <span>{message.quoted.display}</span>
-        {:else}
-          <span>A message that is not on this PC</span>
-        {/if}
-      </div>
+        </button>
+      {:else}
+        <div class="quote"><span>A message that is not on this PC</span></div>
+      {/if}
     {/if}
     {#if hasMedia}<MediaView {message} {onview} {onsize} />{/if}
     {#if kind === 'poll'}
@@ -227,6 +229,13 @@
     border-radius: 4px;
     background: color-mix(in srgb, var(--ink) 6%, transparent);
     font-size: 13.5px;
+  }
+  button.quote {
+    width: 100%;
+    text-align: left;
+  }
+  button.quote:hover {
+    background: color-mix(in srgb, var(--ink) 11%, transparent);
   }
   .quote strong {
     font: 600 13.5px var(--name-font);

@@ -63,7 +63,7 @@ const store: Record<string, MessageView[]> = {
         text: i % 7 ? `Old message ${i}` : `Old message ${i}, a longer one that says the same thing a few times over so that it needs more than one line to be shown in the window.`,
       }),
     ),
-    message(GROUP, ADA, 'Ada', DAY + 900, { text: 'Who brings the *fridge*? See https://example.org/fridges, page 2.' }),
+    message(GROUP, ADA, 'Ada', DAY + 900, { id: 'x', text: 'Who brings the *fridge*? See https://example.org/fridges, page 2.' }),
     message(GROUP, ADA, 'Ada', DAY + 800, { kind: { type: 'image' }, text: 'this one?', display: 'this one?', media: media('image/png', 90_000, 'ready', picture(900, 600, '#7fb7be')) }),
     ...['#b56576', '#355070', '#6d597a', '#588157', '#e0a458'].map((c, i) => message(GROUP, BRUNO, 'Bruno', 2 * DAY + i * 60, { kind: { type: 'image' }, media: media('image/jpeg', 90_000, i === 2 ? 'failed' : 'ready', i === 2 ? null : picture(800, 800 - i * 90, c)) })),
     message(GROUP, BRUNO, 'Bruno', DAY + 700, { text: 'Too big 😅', reactions: [[ADA, '😂'], [ME, '😂'], [BRUNO, '👍']] }),
