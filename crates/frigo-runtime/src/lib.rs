@@ -28,6 +28,8 @@ const OWN_CHAT: &str = "Me (notes to self)";
 use frigo_core::db::kv::OWN_ADDRESS;
 /// How long WhatsApp lets a message be deleted for everybody.
 const DELETE_WITHIN_SECS: i64 = 2 * 86_400 + 12 * 3_600;
+/// How long after sending WhatsApp lets a message be edited.
+const EDIT_WITHIN_SECS: i64 = 15 * 60;
 /// WhatsApp's own limit.
 const FORWARD_TO: usize = 5;
 const PIN_SECS: [u32; 3] = [86_400, 604_800, 2_592_000];
@@ -861,6 +863,29 @@ impl Runtime {
             chat: chat.clone(),
             id: id.into(),
             by: message.sender,
+        })
+    }
+
+    /// Changes the text of one of the user's own text messages, while WhatsApp still allows it.
+    pub async fn edit(&self, chat: &Jid, id: &str, text: &str) -> Result<()> {
+        let message = messages::get(&lock(&self.reader), chat, id)?.context("no such message")?;
+        ensure!(message.from_me, "only your own messages can be edited");
+        ensure!(
+            message.kind == MessageKind::Text,
+            "only text messages can be edited"
+        );
+        ensure!(
+            unix_now() - message.ts < EDIT_WITHIN_SECS,
+            "too old: WhatsApp lets a message be edited for 15 minutes"
+        );
+        let text = text.trim();
+        ensure!(!text.is_empty(), "the new text is empty");
+        self.client.edit(chat, id, text).await?;
+        self.apply(WaEvent::Edited {
+            chat: chat.clone(),
+            id: id.into(),
+            by: message.sender,
+            text: text.into(),
         })
     }
 
@@ -1779,6 +1804,42 @@ mod tests {
         assert_eq!(app.message("new").kind, MessageKind::Deleted);
         let recorded = app.fake.sent.lock().unwrap().clone();
         assert_eq!(recorded, [(anna(), "deleted new".to_string())]);
+    }
+
+    #[tokio::test]
+    async fn only_my_recent_text_messages_can_be_edited() {
+        let mine = |id: &str, ago: i64| Message {
+            from_me: true,
+            sender: Jid("me@s.whatsapp.net".into()),
+            ts: unix_now() - ago,
+            ..msg(id)
+        };
+        let mut photo = mine("photo", 60);
+        photo.kind = MessageKind::Image;
+        let app = App::new(incoming(vec![
+            msg("theirs"),
+            mine("old", 20 * 60),
+            photo,
+            mine("new", 60),
+        ]));
+        app.runtime.session().await;
+        for (id, text, why) in [
+            ("theirs", "x", "only your own"),
+            ("old", "x", "too old"),
+            ("photo", "x", "only text"),
+            ("new", "  ", "empty"),
+        ] {
+            let error = app.runtime.edit(&anna(), id, text).await.unwrap_err();
+            assert!(error.to_string().contains(why), "{error}");
+        }
+        app.runtime.edit(&anna(), "new", "fixed").await.unwrap();
+        let edited = app.message("new");
+        assert_eq!(
+            (edited.text.as_deref(), edited.edited),
+            (Some("fixed"), true)
+        );
+        let recorded = app.fake.sent.lock().unwrap().clone();
+        assert_eq!(recorded, [(anna(), "edited new fixed".to_string())]);
     }
 
     #[tokio::test(start_paused = true)]

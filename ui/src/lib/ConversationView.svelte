@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { hideSecrets } from './secrets'
   import { tick, untrack } from 'svelte'
   import { Virtualizer } from 'virtua/svelte'
   import type { Chat, MessageView } from './api'
@@ -177,7 +178,7 @@
       <svg viewBox="0 0 24 24" width="16" fill="currentColor" aria-hidden="true">
         <path d="M8 3h8v2l-1 1v5l3 3v2h-5v5l-1 2-1-2v-5H6v-2l3-3V6L8 5z" />
       </svg>
-      <span class="clip">{pinned.display}</span>
+      <span class="clip">{hideSecrets(pinned.display)}</span>
     </button>
   {/if}
   {#if searching}

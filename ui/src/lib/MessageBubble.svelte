@@ -3,8 +3,10 @@
 </script>
 
 <script lang="ts">
+  import { hideSecrets } from './secrets'
   import { react, resend, type MessageView } from './api'
   import { actions, canDelete, canTake, copy, selectedIn } from './actions.svelte'
+  import { canEdit } from './edit'
   import { hue } from './Avatar.svelte'
   import type { Item } from './Menu.svelte'
   import MediaView from './MediaView.svelte'
@@ -77,6 +79,7 @@
     if (actions.pin && message.kind.type !== 'deleted' && message.status !== 'failed') {
       items.push({ label: 'Pin or unpin…', act: () => actions.pin!(message, e) })
     }
+    if (actions.edit && canEdit(message)) items.push({ label: 'Edit', act: () => actions.edit!(message) })
     if (actions.remove && canDelete(message)) items.push({ label: 'Delete for everybody…', act: () => actions.remove!(message) })
     actions.menu?.(e, items)
   }
@@ -98,7 +101,7 @@
       {#if message.quoted}
         <button type="button" class="quote" title="Go to this message" onclick={onquote}>
           <strong>{message.quoted.from_me ? 'You' : message.quoted.sender_name}</strong>
-          <span>{message.quoted.display}</span>
+          <span>{hideSecrets(message.quoted.display)}</span>
         </button>
       {:else}
         <div class="quote"><span>A message that is not on this PC</span></div>

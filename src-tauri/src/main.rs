@@ -99,6 +99,7 @@ fn main() {
             commands::open_link,
             commands::react,
             commands::delete_for_everyone,
+            commands::edit_message,
             commands::forward,
             commands::pin_message,
             commands::create_poll,

@@ -82,6 +82,7 @@ const store: Record<string, MessageView[]> = {
     message(GROUP, ADA, 'Ada', 2000, { kind: { type: 'sticker' }, display: '💟 Sticker', media: media('image/webp', 30_000, 'ready', picture(300, 300, '#f2b84b')) }),
     message(GROUP, ME, 'Me', 1100, { text: '🔶 Sent to Ada: “Saturday at ten, bring the van keys”', status: 'read' }),
     message(GROUP, ME, 'Me', 1000, { text: '🙏', status: 'delivered' }),
+    message(GROUP, ME, 'Me', 300, { text: 'wifi password: Lupo.Mannaro and the bot is 123456789:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw0, mine is Mario42!?', status: 'read' }),
     message(GROUP, ME, 'Me', 900, { text: 'Saturday at ten then. I need two people to carry it up the stairs, third floor, no lift.', status: 'failed' }),
   ],
   [ADA]: [
@@ -214,6 +215,13 @@ mockIPC(
         const all = store[args.chat]
         const i = all.findIndex((m) => m.id === args.id)
         all[i] = { ...all[i], kind: { type: 'deleted' }, text: null, display: '🚫 Deleted message', media: null }
+        say({ type: 'message_updated', data: { chat: args.chat, id: args.id } })
+        return
+      }
+      case 'edit_message': {
+        const all = store[args.chat]
+        const i = all.findIndex((m) => m.id === args.id)
+        all[i] = { ...all[i], text: args.text, display: args.text, edited: true }
         say({ type: 'message_updated', data: { chat: args.chat, id: args.id } })
         return
       }

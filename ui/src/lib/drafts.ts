@@ -5,14 +5,16 @@ interface Box {
   files: { path: string; name: string }[]
   /** What the assistant put there, if it did: see `placed`. */
   placed?: string
+  /** One of the user's sent messages, being changed: no draft. */
+  editing?: { id: string } | null
 }
 
 const sign = (box: Box) => JSON.stringify([box.text, box.quote?.id ?? null, box.files.map((f) => f.path)])
-const empty = (box: Box) => !box.text.trim() && !box.quote && box.files.length === 0
+const empty = (box: Box) => !box.text.trim() && !box.quote && box.files.length === 0 && !box.editing
 
 /** What the chat list shows of a draft: its text on one line, or its first file. `null` when the box is empty. */
 export function draftPreview(box: Box | undefined): string | null {
-  if (!box) return null
+  if (!box || box.editing) return null
   const text = box.text.trim().replace(/\s+/g, ' ')
   if (text) return text
   return box.files.length ? `📎 ${box.files[0].name}` : null

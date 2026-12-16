@@ -249,8 +249,10 @@ fn known_message(conn: &Connection, msg: Message, stored: Stored) -> Result<Vec<
 }
 
 fn notification(conn: &Connection, msg: &Message) -> Result<UiEvent> {
-    let mut body =
-        contacts::name_mentions(conn, &placeholder::preview(&msg.kind, msg.text.as_deref()));
+    let mut body = crate::secrets::hide(&contacts::name_mentions(
+        conn,
+        &placeholder::preview(&msg.kind, msg.text.as_deref()),
+    ));
     if msg.chat.is_group() {
         body = format!("{}: {body}", contacts::display_name(conn, &msg.sender)?);
     }

@@ -168,6 +168,10 @@ impl WaClient for FakeWaClient {
         self.record(chat, format!("deleted {id}")).await
     }
 
+    async fn edit(&self, chat: &Jid, id: &str, text: &str) -> Result<()> {
+        self.record(chat, format!("edited {id} {text}")).await
+    }
+
     async fn react(&self, _chat: &Jid, _id: &str, _emoji: &str) -> Result<()> {
         Ok(())
     }

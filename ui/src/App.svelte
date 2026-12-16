@@ -8,7 +8,7 @@
   import Forward from './lib/Forward.svelte'
   import AskToSend from './lib/AskToSend.svelte'
   import ChatList from './lib/ChatList.svelte'
-  import Composer, { attached, busy, type Draft } from './lib/Composer.svelte'
+  import Composer, { attached, busy, stopEditing, type Draft } from './lib/Composer.svelte'
   import { draftPreview, placed, replaceable } from './lib/drafts'
   import { Conversation } from './lib/conversation.svelte'
   import ConversationView from './lib/ConversationView.svelte'
@@ -66,6 +66,15 @@
       { label: 'Pin for 7 days', act: pin(604_800) },
       { label: 'Pin for 30 days', act: pin(2_592_000) },
     ])
+  }
+  actions.edit = (message) => {
+    const box = drafts[message.chat]
+    if (!box) return
+    picked = clicked = null
+    box.editing = { id: message.id, display: message.display, before: box.editing?.before ?? box.text }
+    box.quote = null
+    box.text = message.text ?? message.display
+    composer?.focus()
   }
   actions.remove = (message) => {
     const shown = message.display.length > 80 ? `${message.display.slice(0, 79)}…` : message.display
@@ -268,7 +277,8 @@
     else if (filter) {
       filter = ''
       composer?.focus()
-    } else if (draft?.quote) draft.quote = null
+    } else if (draft?.editing) stopEditing(draft)
+    else if (draft?.quote) draft.quote = null
     else if (open) close()
   }
 

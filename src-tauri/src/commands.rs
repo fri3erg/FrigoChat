@@ -215,6 +215,11 @@ pub async fn vote(app: App<'_>, chat: Jid, poll: String, options: Vec<String>) -
 }
 
 #[tauri::command]
+pub async fn edit_message(app: App<'_>, chat: Jid, id: String, text: String) -> Answer<()> {
+    answer(app.edit(&chat, &id, &text).await)
+}
+
+#[tauri::command]
 pub async fn delete_for_everyone(app: App<'_>, chat: Jid, id: String) -> Answer<()> {
     answer(app.delete_for_everyone(&chat, &id).await)
 }

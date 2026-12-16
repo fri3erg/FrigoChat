@@ -6,7 +6,11 @@ export interface Piece {
   strike?: true
   code?: true
   href?: string
+  /** A key or password: shown as dots until clicked. */
+  secret?: true
 }
+
+import { secretRanges } from './secrets.ts'
 
 type Style = Omit<Piece, 'text'>
 
@@ -22,7 +26,20 @@ const FORMATTED = 10_000
 /** Splits a message into formatted pieces and links. */
 export function parse(text: string): Piece[] {
   if (text.length > FORMATTED) return links(text, {})
-  return split(text, CODE, {}, (m) => [{ text: m[1] ?? m[2], code: true }], links)
+  return split(text, CODE, {}, (m) => secrets(m[1] ?? m[2], { code: true }, (text, style) => [{ text, ...style }]), links)
+}
+
+/** Keys and passwords become pieces of their own; `rest` handles the text between them. */
+function secrets(text: string, style: Style, rest: (text: string, style: Style) => Piece[]): Piece[] {
+  const pieces: Piece[] = []
+  let end = 0
+  for (const [start, stop] of secretRanges(text)) {
+    if (start > end) pieces.push(...rest(text.slice(end, start), style))
+    pieces.push({ text: text.slice(start, stop), ...style, secret: true })
+    end = stop
+  }
+  if (end < text.length) pieces.push(...rest(text.slice(end), style))
+  return pieces
 }
 
 function links(text: string, style: Style): Piece[] {
@@ -36,7 +53,7 @@ function links(text: string, style: Style): Piece[] {
       const rest = m[0].slice(link.length)
       return [{ text: link, ...style, href }, ...(rest ? [{ text: rest, ...style }] : [])]
     },
-    (plain, style) => (text.length > FORMATTED ? [{ text: plain, ...style }] : marked(plain, style)),
+    (plain, style) => secrets(plain, style, (plain, style) => (text.length > FORMATTED ? [{ text: plain, ...style }] : marked(plain, style))),
   )
 }
 
@@ -74,7 +91,7 @@ function joined(pieces: Piece[]): Piece[] {
   const look = ({ text: _, ...style }: Piece) => JSON.stringify(style)
   return pieces.reduce<Piece[]>((all, piece) => {
     const last = all.at(-1)
-    if (last && !piece.href && look(last) === look(piece)) last.text += piece.text
+    if (last && !piece.href && !piece.secret && look(last) === look(piece)) last.text += piece.text
     else all.push({ ...piece })
     return all
   }, [])

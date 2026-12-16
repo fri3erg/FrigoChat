@@ -6,6 +6,7 @@ pub mod media;
 pub mod mentions;
 pub mod model;
 pub mod placeholder;
+pub mod secrets;
 pub mod sync;
 pub mod toast;
 pub mod todos_page;

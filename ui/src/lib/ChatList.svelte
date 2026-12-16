@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { hideSecrets } from './secrets'
   import { onMount } from 'svelte'
   import { VList } from 'virtua/svelte'
   import { leaveGroup, listTodos, logout, onTodosChanged, reconnect, searchMessages, setArchived, setMuted, setPinned, type Chat, type Jid, type MessageView } from './api'
@@ -221,7 +222,7 @@
               <time>{listTime(row.ts)}</time>
               <span class="preview clip">
                 {#if row.from_me}You:{:else if row.chat.endsWith('@g.us')}{row.sender_name}:{/if}
-                {#each excerpt(row.display, filter) as piece}{#if piece.hit}<mark>{piece.text}</mark>{:else}{piece.text}{/if}{/each}
+                {#each excerpt(hideSecrets(row.display), filter) as piece}{#if piece.hit}<mark>{piece.text}</mark>{:else}{piece.text}{/if}{/each}
               </span>
             </button>
           {/if}
@@ -240,7 +241,7 @@
     <Avatar jid={chat.jid} name={chat.name} group={chat.is_group} />
     <span class="name clip">{chat.name}</span>
     <time class:unread={chat.unread}>{listTime(chat.last_ts)}</time>
-    <span class="preview clip">{#if chat.jid in drafted}<strong class="draft">Draft:</strong> {drafted[chat.jid]}{:else}{chat.last_preview}{/if}</span>
+    <span class="preview clip">{#if chat.jid in drafted}<strong class="draft">Draft:</strong> {drafted[chat.jid]}{:else}{hideSecrets(chat.last_preview)}{/if}</span>
     <span class="marks">
       {#if chat.muted}
         <svg viewBox="0 0 24 24" width="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" role="img" aria-label="Muted">

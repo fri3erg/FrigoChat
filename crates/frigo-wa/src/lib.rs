@@ -571,6 +571,23 @@ impl WaClient for WhatsAppRust {
         Ok(())
     }
 
+    async fn edit(&self, chat: &Jid, id: &str, text: &str) -> Result<()> {
+        let source = self.source(chat, id)?;
+        let (raw_chat, raw_sender) = (source.raw_chat.parse()?, source.raw_sender.parse()?);
+        let target = MessageRef::new(
+            &raw_chat,
+            MessageId::new(id)?,
+            Some(&raw_sender),
+            source.from_me,
+        )?;
+        let mut content = proto::Message::default();
+        content.conversation = Some(text.into());
+        self.client()?
+            .edit_message(whatsapp_rust::EditRequest::new(target, content))
+            .await?;
+        Ok(())
+    }
+
     async fn react(&self, chat: &Jid, id: &str, emoji: &str) -> Result<()> {
         let source = self.source(chat, id)?;
         let (raw_chat, raw_sender) = (source.raw_chat.parse()?, source.raw_sender.parse()?);

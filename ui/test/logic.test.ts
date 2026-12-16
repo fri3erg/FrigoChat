@@ -6,6 +6,8 @@ import { oldChats, silentGroups } from '../src/lib/cleanup.ts'
 import { searchEmojis, type Group } from '../src/lib/emojis.ts'
 import { excerpt } from '../src/lib/excerpt.ts'
 import { dueKind } from '../src/lib/due.ts'
+import { canEdit } from '../src/lib/edit.ts'
+import { hideSecrets } from '../src/lib/secrets.ts'
 import { draftPreview, placed, replaceable } from '../src/lib/drafts.ts'
 import { mergeNewest } from '../src/lib/merge.ts'
 import { isOnlyEmoji, marks, parse } from '../src/lib/text.ts'
@@ -199,4 +201,43 @@ test('a deadline chip says whether it is past, today or later', () => {
   assert.equal(dueKind('2026-12-16', now), 'today')
   assert.equal(dueKind('2026-12-16T18:00', now), 'today')
   assert.equal(dueKind('2026-12-17T08:00', now), 'later')
+})
+
+test('only my own sent text messages can be edited, for 15 minutes', () => {
+  const now = 10_000
+  const m = (over: object) => ({ from_me: true, kind: { type: 'text' }, status: 'sent', ts: now - 60, ...over })
+  assert.equal(canEdit(m({}), now), true)
+  assert.equal(canEdit(m({ from_me: false }), now), false)
+  assert.equal(canEdit(m({ kind: { type: 'image' } }), now), false)
+  assert.equal(canEdit(m({ status: 'pending' }), now), false)
+  assert.equal(canEdit(m({ status: 'failed' }), now), false)
+  assert.equal(canEdit(m({ ts: now - 15 * 60 }), now), false)
+})
+
+test('a message being edited is no draft, and the assistant leaves it alone', () => {
+  const box = { text: 'fixed', quote: null, files: [], editing: { id: '1', display: 'fixd', before: '' } }
+  assert.equal(draftPreview(box), null)
+  assert.equal(replaceable(box), false)
+  assert.equal(replaceable({ ...box, text: '' }), false)
+})
+
+test('keys and passwords are hidden, the words around them are not', () => {
+  const hidden = (text: string) => hideSecrets(text)
+  const cases: [string, string][] = [
+    ['bot 123456789:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw0 ok', 'bot •••••• ok'],
+    ['key sk-ant-api03-abcdefghijklmnopqrstuvwx yes', 'key •••••• yes'],
+    ['ghp_abcdefghijklmnopqrstuvwxyz0123456789', '••••••'],
+    ['AIzaSyA1234567890abcdefghijklmnopqrstuv', '••••••'],
+    ['aws AKIAIOSFODNN7EXAMPLE', 'aws ••••••'],
+    ['password: Lupo.Mannaro to log in', 'password: •••••• to log in'],
+    ['Pwd=hunter2', 'Pwd=••••••'],
+    ['use Mario42!? tomorrow', 'use •••••• tomorrow'],
+    ['ciao bella12#$x', 'ciao ••••••'],
+  ]
+  for (const [text, expected] of cases) assert.equal(hidden(text), expected, text)
+  for (const text of ['at 10:30!', 'about 50%)', 'call me at 12:00', 'see https://a.it/x12!?', 'just text']) assert.equal(hidden(text), text, text)
+})
+
+test('a hidden key is a piece of its own, so it can be shown on a click', () => {
+  assert.deepEqual(parse('pw: abc *bold*'), [{ text: 'pw: ' }, { text: 'abc', secret: true }, { text: ' ' }, { text: 'bold', bold: true }])
 })

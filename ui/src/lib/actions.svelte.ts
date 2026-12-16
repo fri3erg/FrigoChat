@@ -10,6 +10,7 @@ export const actions: {
   forward?: (message: MessageView) => void
   pin?: (message: MessageView, e: MouseEvent) => void
   remove?: (message: MessageView) => void
+  edit?: (message: MessageView) => void
 } = {}
 
 /** Kinds that only the phone can open, or that are gone. */

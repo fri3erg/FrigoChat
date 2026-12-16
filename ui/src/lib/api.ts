@@ -249,5 +249,7 @@ export const createPoll = (chat: Jid, question: string, options: string[], multi
 export const vote = (chat: Jid, poll: string, options: string[]) => invoke<void>('vote', { chat, poll, options })
 /** Takes back one of the user's own messages, for everybody. */
 export const deleteForEveryone = (chat: Jid, id: string) => invoke<void>('delete_for_everyone', { chat, id })
+/** Changes the text of one of the user's own text messages. */
+export const editMessage = (chat: Jid, id: string, text: string) => invoke<void>('edit_message', { chat, id, text })
 /** An empty emoji takes the reaction back. */
 export const react = (chat: Jid, id: string, emoji: string) => invoke<void>('react', { chat, id, emoji })

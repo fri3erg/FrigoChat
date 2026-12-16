@@ -17,9 +17,17 @@
     tags?: Record<string, string>
     /** What the assistant put here, while the user leaves it as it is. */
     placed?: string
+    /** One of the user's sent messages, being changed, and what the box held before. */
+    editing?: { id: string; display: string; before: string } | null
   }
   /** Chats whose message is being sent. */
   export const busy = new SvelteSet<Jid>()
+  /** Stops changing a sent message: the box gets back what it held. */
+  export function stopEditing(draft: Draft) {
+    if (!draft.editing) return
+    draft.text = draft.editing.before
+    draft.editing = null
+  }
   export const attached = (path: string): Attachment => ({ path, name: path.split(/[\\/]/).pop() ?? path })
   /** The text as it is sent: tagged people written by number. Longer names first, so one can't eat another. */
   export const tagged = (text: string, tags: Record<string, string> = {}) =>
@@ -29,8 +37,9 @@
 </script>
 
 <script lang="ts">
+  import { hideSecrets } from './secrets'
   import { open } from '@tauri-apps/plugin-dialog'
-  import { getMembers, pasteImage, sendFile, sendSticker, sendText, type Member } from './api'
+  import { editMessage, getMembers, pasteImage, sendFile, sendSticker, sendText, type Member } from './api'
   import { attempt, type ShowEmojis } from './session.svelte'
   import StickerTray from './StickerTray.svelte'
   import NewPoll from './NewPoll.svelte'
@@ -53,7 +62,7 @@
   const groups = new Map<Jid, Promise<Member[]>>()
   /** Somebody being tagged: where the `@` is, and the members it could be. */
   let tagging = $state<{ at: number; found: Member[]; chosen: number } | null>(null)
-  const ready = $derived(!sending && (!!draft.text.trim() || draft.files.length > 0))
+  const ready = $derived(!sending && (!!draft.text.trim() || (!draft.editing && draft.files.length > 0)))
 
   export function refreshStickers() {
     tray?.refresh()
@@ -66,6 +75,7 @@
 
   async function send() {
     if (!ready) return
+    if (draft.editing) return change()
     sending = true
     busy.add(chat)
     const [to, from] = [chat, draft]
@@ -97,6 +107,19 @@
     sending = false
     busy.delete(to)
     if (accepted) onsent()
+  }
+
+  /** Saves the new text of the message being edited. */
+  async function change() {
+    const [to, from] = [chat, draft]
+    const editing = from.editing!
+    sending = true
+    const done = await attempt('Could not edit it', async () => {
+      await editMessage(to, editing.id, tagged(from.text, from.tags).trim())
+      return true
+    })
+    if (done && from.editing === editing) stopEditing(from)
+    sending = false
   }
 
   async function attach() {
@@ -190,10 +213,25 @@
 >
   {#if picking}
     <p class="hint">Choose the message to reply to with ↑ and ↓, then press Enter. Esc cancels.</p>
+  {:else if draft.editing}
+    <div class="quote">
+      <strong class="clip">Editing</strong>
+      <span class="clip">{hideSecrets(draft.editing.display)}</span>
+      <button
+        type="button"
+        class="icon"
+        aria-label="Stop editing"
+        title="Esc"
+        onclick={() => {
+          stopEditing(draft)
+          focus()
+        }}>✕</button
+      >
+    </div>
   {:else if draft.quote}
     <div class="quote">
       <strong class="clip">{draft.quote.from_me ? 'You' : draft.quote.sender_name}</strong>
-      <span class="clip">{draft.quote.display}</span>
+      <span class="clip">{hideSecrets(draft.quote.display)}</span>
       <button
         type="button"
         class="icon"
@@ -269,7 +307,7 @@
       onblur={() => (tagging = null)}
       onpaste={paste}
     ></textarea>
-    <button class="send" aria-label="Send" title="Send (Enter)" disabled={!ready}>
+    <button class="send" aria-label={draft.editing ? 'Save' : 'Send'} title={draft.editing ? 'Save (Enter)' : 'Send (Enter)'} disabled={!ready}>
       <svg viewBox="0 0 24 24" width="20" fill="currentColor"><path d="M3 20.5 21.5 12 3 3.5V10l11 2-11 2z" /></svg>
     </button>
   </div>

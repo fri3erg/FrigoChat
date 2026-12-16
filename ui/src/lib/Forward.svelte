@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { hideSecrets } from './secrets'
   import { forward, type Chat, type Jid, type MessageView } from './api'
   import Avatar from './Avatar.svelte'
   import { plain } from './emojis'
@@ -42,7 +43,7 @@
 
 <dialog bind:this={box} class="sheet forward" aria-labelledby="forward">
   <h2 id="forward">Forward to…</h2>
-  {#if message}<p class="what clip">{message.display}</p>{/if}
+  {#if message}<p class="what clip">{hideSecrets(message.display)}</p>{/if}
   <label class="pill">
     <svg viewBox="0 0 24 24" width="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
       <circle cx="10.5" cy="10.5" r="6" /><path d="m15 15 5 5" />

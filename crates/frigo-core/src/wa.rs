@@ -192,6 +192,8 @@ pub trait WaClient: Send + Sync {
     async fn vote(&self, chat: &Jid, poll_id: &str, options: &[String]) -> Result<()>;
     /// Takes back one of the user's own messages, for everybody in the chat.
     async fn delete_for_everyone(&self, chat: &Jid, id: &str) -> Result<()>;
+    /// Changes the text of one of the user's own text messages.
+    async fn edit(&self, chat: &Jid, id: &str, text: &str) -> Result<()>;
     /// An empty `emoji` removes the reaction.
     async fn react(&self, chat: &Jid, id: &str, emoji: &str) -> Result<()>;
     /// `known` is the id of the picture already stored.
