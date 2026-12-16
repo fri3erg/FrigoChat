@@ -19,6 +19,8 @@ use crate::todo::NOTHING_NEW;
 const PROMPT: &str = include_str!("check_prompt.md");
 const LAST_CHECK: &str = "todo_last_check";
 const TAKES_AT_MOST: Duration = Duration::from_secs(5 * 60);
+/// What a run that used no tool within the start limit ends with: it got stuck starting, and nothing was done.
+pub(crate) const NOT_STARTED: &str = "Claude Code got stuck starting";
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 /// Variables that would make Claude Code use the API instead of the user's subscription.
 const NOT_PASSED_ON: [&str; 5] = [
@@ -207,6 +209,17 @@ impl Agent {
         self.stop.notify_waiters();
     }
 
+    /// A tool was called: the running Claude has started.
+    pub fn note_call(&self) {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// How long a run may go without its first tool call. One minute, shorter in tests.
+    pub fn set_start_limit(&self, limit: Duration) {
+        self.start_limit_ms
+            .store(limit.as_millis() as u64, Ordering::SeqCst);
+    }
+
     /// Whether a check is running.
     pub fn checking(&self) -> bool {
         self.checking.load(Ordering::SeqCst)
@@ -236,7 +249,7 @@ impl Agent {
             bail!("a check is running already");
         };
         let ran = self
-            .run_claude(claude, mcp, folder, &token, command, PROMPT)
+            .run_claude(claude, mcp, folder, &token, &command, PROMPT)
             .await;
         let ran = ran.map(|said| said.map(|s| s.lines().last().unwrap_or_default().to_string()));
         drop(running);
@@ -261,11 +274,20 @@ impl Agent {
         mcp: &Path,
         folder: &Path,
         token: &str,
-        build: fn(&Path, &Path) -> tokio::process::Command,
+        build: &(dyn Fn(&Path, &Path) -> tokio::process::Command + Sync),
         input: &str,
     ) -> Result<Option<String>> {
         ensure!(claude.is_file(), "Claude Code not found");
         // Listening from here on, and a stop that came before counts.
+        let calls = self.calls.load(Ordering::SeqCst);
+        let limit = Duration::from_millis(self.start_limit_ms.load(Ordering::SeqCst));
+        // Sometimes Claude Code hangs before doing anything: without a single tool call by the limit, it is stuck.
+        let stuck = async {
+            tokio::time::sleep(limit).await;
+            if self.calls.load(Ordering::SeqCst) != calls {
+                std::future::pending::<()>().await;
+            }
+        };
         let stopped = self.stop.notified();
         tokio::pin!(stopped);
         stopped.as_mut().enable();
@@ -291,6 +313,7 @@ impl Agent {
             let waited = tokio::select! {
                 waited = tokio::time::timeout(TAKES_AT_MOST, child.wait_with_output()) => waited,
                 () = &mut stopped => anyhow::bail!("stopped by the user"),
+                () = stuck => anyhow::bail!(NOT_STARTED),
             };
             match waited {
                 Ok(output) => {
@@ -373,7 +396,7 @@ mod tests {
             .take_while(|a| a.starts_with("mcp__"))
             .map(String::as_str)
             .collect();
-        assert_eq!(allowed.len(), 19);
+        assert_eq!(allowed.len(), 20);
         assert!(allowed.contains(&"mcp__frigo__reply") && !allowed.contains(&"mcp__frigo__draft"));
         // Only tool search: without it every connected app's tools load in full, and with many apps that is too long.
         assert!(args.windows(2).any(|w| w == ["--tools", "ToolSearch"]));
@@ -477,10 +500,67 @@ mod tests {
         let started = std::time::Instant::now();
         let ran = app
             .agent
-            .run_claude(&claude, &claude, &folder, &token, slow, "")
+            .run_claude(&claude, &claude, &folder, &token, &slow, "")
             .await;
         assert!(ran.unwrap_err().to_string().contains("stopped by the user"));
         assert!(started.elapsed() < Duration::from_secs(10));
+    }
+
+    fn sleeping(seconds: u32) -> impl Fn(&Path, &Path) -> tokio::process::Command + Sync {
+        move |_, _| {
+            let mut command = tokio::process::Command::new("powershell");
+            command
+                .args(["-NoProfile", "-Command", &format!("Start-Sleep {seconds}")])
+                .kill_on_drop(true);
+            command
+        }
+    }
+
+    #[tokio::test]
+    async fn a_claude_that_never_uses_a_tool_is_stopped_early() {
+        let app = crate::testing::TestApp::new(vec![]);
+        app.agent.set_start_limit(Duration::from_secs(2));
+        let claude = app.dir.path().join("claude.exe");
+        std::fs::write(&claude, b"").unwrap();
+        let (_running, token) = app.agent.begin(crate::Caller::Request).unwrap();
+        let started = std::time::Instant::now();
+        let ran = (app.agent)
+            .run_claude(
+                &claude,
+                &claude,
+                &app.dir.path().join("run"),
+                &token,
+                &sleeping(30),
+                "",
+            )
+            .await;
+        assert_eq!(ran.unwrap_err().to_string(), NOT_STARTED);
+        assert!(started.elapsed() < Duration::from_secs(15));
+    }
+
+    #[tokio::test]
+    async fn a_claude_that_uses_a_tool_is_not_stopped_early() {
+        let app = crate::testing::TestApp::new(vec![]);
+        app.agent.set_start_limit(Duration::from_secs(2));
+        let claude = app.dir.path().join("claude.exe");
+        std::fs::write(&claude, b"").unwrap();
+        let (_running, token) = app.agent.begin(crate::Caller::Request).unwrap();
+        let agent = app.agent.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            agent.note_call();
+        });
+        let ran = (app.agent)
+            .run_claude(
+                &claude,
+                &claude,
+                &app.dir.path().join("run"),
+                &token,
+                &sleeping(4),
+                "",
+            )
+            .await;
+        assert!(ran.is_ok(), "{ran:?}");
     }
 
     #[test]

@@ -693,15 +693,22 @@ impl Agent {
             tokio::time::sleep(std::time::Duration::from_secs(2)).await;
         };
         let input = self.request_input(&found);
-        let ran = (self.run_claude(
-            claude,
-            mcp,
-            folder,
-            &token,
-            crate::check::request_command,
-            &input,
-        ))
-        .await;
+        let run = || {
+            self.run_claude(
+                claude,
+                mcp,
+                folder,
+                &token,
+                &crate::check::request_command,
+                &input,
+            )
+        };
+        let mut ran = run().await;
+        // Stuck before doing anything: nothing was sent, so once more is safe.
+        if matches!(&ran, Err(e) if e.to_string() == crate::check::NOT_STARTED) {
+            self.log_as("request", "retry", None, "stuck starting".into(), "retried");
+            ran = run().await;
+        }
         drop(running);
         self.finish_request(ran)?;
         Ok(true)

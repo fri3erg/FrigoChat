@@ -183,6 +183,43 @@ impl Agent {
         self.runtime.with_writer(|conn| todos::shown(conn, since))
     }
 
+    /// A request adds a to-do the user asked for.
+    pub(crate) fn add_todo(
+        &self,
+        text: &str,
+        category: Option<&str>,
+        due: Option<&str>,
+    ) -> Result<String> {
+        let own = self.own_chat()?;
+        let text = text.trim();
+        ensure!(!text.is_empty(), "the to-do is empty");
+        ensure!(
+            text.chars().count() <= MOST_CHARS,
+            "at most {MOST_CHARS} characters"
+        );
+        let category = category.unwrap_or("everyday");
+        valid_category(category)?;
+        due.map(valid_due).transpose()?;
+        let now = unix_now();
+        let source = format!("request-{now}");
+        let new = NewTodo {
+            text,
+            category,
+            due,
+            source_chat: &own,
+            source_id: &source,
+        };
+        let added = self
+            .runtime
+            .with_writer(|conn| todos::add(conn, &new, now))?;
+        self.write_page();
+        self.log_as("request", "add_todo", None, "1 to-do".into(), "ok");
+        Ok(match added {
+            Some(id) => format!("Added to-do {id}."),
+            None => "That to-do was just added.".into(),
+        })
+    }
+
     /// A request changes a to-do: its state, its due time (`Some(None)` removes it), or both.
     pub(crate) fn update_todo(
         &self,

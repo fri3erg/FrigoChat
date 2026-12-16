@@ -23,7 +23,7 @@ pub(crate) const CHECK_TOOLS: [&str; 4] = ["inbox", "context", "apply", "ask_use
 /// How a request's token starts.
 pub(crate) const REQUEST_TOKEN: &str = "r-";
 /// The tools of a request from the own chat.
-pub(crate) const REQUEST_TOOLS: [&str; 12] = [
+pub(crate) const REQUEST_TOOLS: [&str; 13] = [
     "find_chats",
     "read_chat",
     "search_messages",
@@ -36,6 +36,7 @@ pub(crate) const REQUEST_TOOLS: [&str; 12] = [
     "reply",
     "list_todos",
     "update_todo",
+    "add_todo",
 ];
 const REQUEST_INSTRUCTIONS: &str = "FrigoChat is the user's WhatsApp. You answer a request the user wrote in their own \
 chat: write to them there with reply. Sends to other people go out at once only when the user named that person; \
@@ -160,6 +161,9 @@ impl Agent {
     }
 
     async fn call(&self, mut params: Value, caller: Caller) -> Result<String> {
+        if matches!(caller, Caller::Check | Caller::Request) {
+            self.note_call();
+        }
         let tool = params["name"].as_str().unwrap_or_default().to_string();
         let for_check = CHECK_TOOLS.contains(&tool.as_str());
         match caller {
@@ -168,7 +172,9 @@ impl Agent {
                 bail!("the check may use only inbox, context, apply and ask_user")
             }
             Caller::Pc
-                if for_check || ["reply", "list_todos", "update_todo"].contains(&tool.as_str()) =>
+                if for_check
+                    || ["reply", "list_todos", "update_todo", "add_todo"]
+                        .contains(&tool.as_str()) =>
             {
                 bail!("there is no tool {tool}")
             }
@@ -282,6 +288,13 @@ impl Agent {
                 args.end()?;
                 self.open_todos()
             }
+            "add_todo" => {
+                let text: String = args.need("text")?;
+                let category: Option<String> = args.take("category")?;
+                let due: Option<String> = args.take("due")?;
+                args.end()?;
+                self.add_todo(&text, category.as_deref(), due.as_deref())
+            }
             "update_todo" => {
                 let id: i64 = args.need("id")?;
                 let state: Option<String> = args.take("state")?;
@@ -360,6 +373,22 @@ fn request_tools() -> Value {
         "description": "The user's open to-dos, with their deadlines: the to-do check keeps them, from the user's notes \
                         in their own chat. Read only.",
         "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false },
+    }));
+    tools.push(json!({
+        "name": "add_todo",
+        "description": "Adds a to-do when the user asks: short text in their language; category everyday (default), \
+                        ESN (the student association) or reminder (something at a time); due as YYYY-MM-DD or \
+                        YYYY-MM-DDTHH:MM.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "text": { "type": "string", "maxLength": 500 },
+                "category": { "enum": ["everyday", "ESN", "reminder"] },
+                "due": { "type": "string" },
+            },
+            "required": ["text"],
+            "additionalProperties": false,
+        },
     }));
     tools.push(json!({
         "name": "update_todo",
@@ -826,6 +855,42 @@ mod tests {
                 .unwrap()
                 .iter()
                 .any(|t| t["name"] == "update_todo")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_request_can_add_a_todo() {
+        let app = TestApp::new(vec![]);
+        on(&app);
+        let args = json!({ "text": "comprare deodorante", "due": "2030-03-04" });
+        let (text, failed) = call_as(&app, Caller::Request, "add_todo", args).await;
+        assert!(!failed, "{text}");
+        let listed = frigo_core::db::todos::listed(&app.conn()).unwrap();
+        assert_eq!(
+            listed
+                .iter()
+                .map(|t| (t.text.as_str(), t.category.as_str(), t.due.as_deref()))
+                .collect::<Vec<_>>(),
+            [("comprare deodorante", "everyday", Some("2030-03-04"))]
+        );
+        for args in [
+            json!({ "text": "" }),
+            json!({ "text": "x", "due": "domani" }),
+            json!({ "text": "x", "category": "secret" }),
+        ] {
+            let (text, failed) = call_as(&app, Caller::Request, "add_todo", args.clone()).await;
+            assert!(failed, "{args}: {text}");
+        }
+        for caller in [Caller::Pc, Caller::Check] {
+            let (text, failed) = call_as(&app, caller, "add_todo", json!({ "text": "x" })).await;
+            assert!(failed, "{text}");
+        }
+        assert!(
+            request_tools()
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|t| t["name"] == "add_todo")
         );
     }
 

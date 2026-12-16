@@ -105,6 +105,9 @@ pub struct Agent {
     stop: tokio::sync::Notify,
     /// Set by a stop: one that comes before Claude has started is not lost.
     stopping: std::sync::atomic::AtomicBool,
+    /// Tool calls so far, to tell a Claude that started from one stuck before it.
+    calls: std::sync::atomic::AtomicU64,
+    start_limit_ms: std::sync::atomic::AtomicU64,
     /// Who that token belongs to.
     token_caller: std::sync::Mutex<Caller>,
 }
@@ -132,6 +135,8 @@ impl Agent {
             token_caller: std::sync::Mutex::new(Caller::Check),
             stop: tokio::sync::Notify::new(),
             stopping: std::sync::atomic::AtomicBool::new(false),
+            calls: std::sync::atomic::AtomicU64::new(0),
+            start_limit_ms: std::sync::atomic::AtomicU64::new(60_000),
             checking: std::sync::atomic::AtomicBool::new(false),
         })
     }
