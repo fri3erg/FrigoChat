@@ -679,6 +679,11 @@ impl WaClient for WhatsAppRust {
         Ok(self.client()?.groups().leave(raw).await?)
     }
 
+    async fn group_members_now(&self, group: &Jid) -> Result<Vec<Jid>> {
+        lock(&self.shared.members).remove(group);
+        self.group_members(group).await
+    }
+
     async fn create_group(&self, subject: &str) -> Result<Jid> {
         let options = whatsapp_rust::GroupCreateOptions::new(subject);
         let created = self.client()?.groups().create_group(options).await?;

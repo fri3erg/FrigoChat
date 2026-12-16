@@ -204,6 +204,10 @@ pub trait WaClient: Send + Sync {
     /// `until` is in Unix seconds: 0 to hear the chat again, `i64::MAX` for always.
     async fn set_muted(&self, chat: &Jid, until: i64) -> Result<()>;
     async fn leave_group(&self, group: &Jid) -> Result<()>;
+    /// Like `group_members`, asked of WhatsApp now and not remembered from before.
+    async fn group_members_now(&self, group: &Jid) -> Result<Vec<Jid>> {
+        self.group_members(group).await
+    }
     /// Makes a group with only the user in it, and returns its address.
     async fn create_group(&self, subject: &str) -> Result<Jid>;
     async fn logout(&self) -> Result<()>;

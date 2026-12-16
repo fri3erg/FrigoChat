@@ -942,6 +942,15 @@ impl Runtime {
         })
     }
 
+    /// Whether the user is the only one in a group, as WhatsApp says now.
+    pub async fn alone_in(&self, group: &Jid) -> Result<bool> {
+        let me = self
+            .own_address()
+            .context("FrigoChat doesn't know the user's own number yet")?;
+        let members = self.client.group_members_now(group).await?;
+        Ok(members.iter().all(|m| *m == me))
+    }
+
     /// Makes a group with only the user in it.
     pub async fn create_group(&self, subject: &str) -> Result<Jid> {
         let group = self.client.create_group(subject).await?;

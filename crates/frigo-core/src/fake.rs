@@ -30,6 +30,8 @@ pub struct FakeWaClient {
     pub fail_downloads: bool,
     /// Groups with only the user in them: those it made, and those a test adds. Others have three people.
     pub alone: Mutex<Vec<Jid>>,
+    /// Calls to `group_members_now`.
+    pub asked_members: AtomicU32,
 }
 
 impl FakeWaClient {
@@ -47,6 +49,7 @@ impl FakeWaClient {
             never_answers: false,
             fail_downloads: false,
             alone: Mutex::default(),
+            asked_members: AtomicU32::new(0),
         }
     }
 
@@ -208,6 +211,11 @@ impl WaClient for FakeWaClient {
 
     async fn leave_group(&self, _group: &Jid) -> Result<()> {
         Ok(())
+    }
+
+    async fn group_members_now(&self, group: &Jid) -> Result<Vec<Jid>> {
+        self.asked_members.fetch_add(1, Ordering::SeqCst);
+        self.group_members(group).await
     }
 
     async fn create_group(&self, subject: &str) -> Result<Jid> {

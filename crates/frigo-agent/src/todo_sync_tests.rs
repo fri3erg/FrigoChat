@@ -235,3 +235,16 @@ async fn only_to_dos_the_user_posted_and_in_shape_are_taken() {
         .collect();
     assert_eq!(texts, ["fine"]);
 }
+
+#[tokio::test]
+async fn who_is_in_the_group_is_asked_fresh_before_posting() {
+    let app = TestApp::new(vec![]);
+    settings(&app, true);
+    add(&app, "buy milk");
+    app.agent.sync_todos().await.unwrap();
+    let asked = app
+        .fake
+        .asked_members
+        .load(std::sync::atomic::Ordering::SeqCst);
+    assert!(asked >= 1, "asked {asked} times");
+}

@@ -147,7 +147,7 @@ impl Agent {
 
     /// Whether the user is the only one in the group.
     async fn only_me(&self, group: &Jid) -> Result<bool> {
-        Ok(self.runtime.members(group).await?.is_empty())
+        self.runtime.alone_in(group).await
     }
 
     /// Sends one message to the group. Returns whether WhatsApp accepted it.
