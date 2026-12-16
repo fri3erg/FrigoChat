@@ -28,6 +28,8 @@ pub struct FakeWaClient {
     /// Sends never end, as when WhatsApp doesn't confirm them.
     pub never_answers: bool,
     pub fail_downloads: bool,
+    /// Groups with only the user in them: those it made, and those a test adds. Others have three people.
+    pub alone: Mutex<Vec<Jid>>,
 }
 
 impl FakeWaClient {
@@ -44,6 +46,7 @@ impl FakeWaClient {
             fail_sends: false,
             never_answers: false,
             fail_downloads: false,
+            alone: Mutex::default(),
         }
     }
 
@@ -142,7 +145,10 @@ impl WaClient for FakeWaClient {
         self.record(chat, format!("pinned {id} {secs:?}")).await
     }
 
-    async fn group_members(&self, _group: &Jid) -> Result<Vec<Jid>> {
+    async fn group_members(&self, group: &Jid) -> Result<Vec<Jid>> {
+        if self.alone.lock().unwrap().contains(group) {
+            return Ok(vec![Jid("me@s.whatsapp.net".into())]);
+        }
         Ok(["391", "392", "me"]
             .map(|n| Jid(format!("{n}@s.whatsapp.net")))
             .to_vec())
@@ -208,6 +214,7 @@ impl WaClient for FakeWaClient {
         let group = Jid("100@g.us".into());
         self.record(&group, format!("created group {subject}"))
             .await?;
+        self.alone.lock().unwrap().push(group.clone());
         Ok(group)
     }
 

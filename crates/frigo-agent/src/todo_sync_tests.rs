@@ -32,8 +32,14 @@ fn add(app: &TestApp, text: &str) {
     todos::add(&app.conn(), &new, unix_now()).unwrap();
 }
 
-/// The group as the other PC knows it: it came from WhatsApp.
+/// The group as the other PC knows it: it came from WhatsApp, with only the user in it.
 fn known_group(app: &TestApp) {
+    app.fake.alone.lock().unwrap().push(Jid(GROUP.into()));
+    someones_group(app);
+}
+
+/// A group of the same name that somebody else is in.
+fn someones_group(app: &TestApp) {
     let chat = Chat {
         jid: Jid(GROUP.into()),
         name: GROUP_NAME.into(),
@@ -99,7 +105,14 @@ async fn the_main_pc_makes_the_group_and_posts_its_to_dos() {
     assert!(posts[0].starts_with(&format!("{GROUP} {HEADER}")));
     assert!(todos::unposted(&app.conn()).unwrap().is_empty());
     // Hidden in FrigoChat; archived and muted on the phone.
-    assert!(app.agent.runtime.chats().unwrap().iter().all(|c| c.jid.0 != GROUP));
+    assert!(
+        app.agent
+            .runtime
+            .chats()
+            .unwrap()
+            .iter()
+            .all(|c| c.jid.0 != GROUP)
+    );
     let all = frigo_core::db::chats::list(&app.conn()).unwrap();
     let chat = all.into_iter().find(|c| c.jid.0 == GROUP).unwrap();
     assert!(chat.archived && chat.muted);
@@ -120,7 +133,7 @@ async fn the_other_pc_takes_the_to_dos_from_the_group() {
     posted(
         &app,
         "p1",
-        &todo_sync::encode(&[record("aa", "call the plumber")])[0],
+        &todo_sync::encode(&[record("aaaaaaaaaaaaaaaa", "call the plumber")])[0],
     );
     assert!(app.agent.sync_todos().await.unwrap());
     let listed = todos::listed(&app.conn()).unwrap();
@@ -153,4 +166,72 @@ async fn without_a_group_the_other_pc_waits() {
     assert!(!app.agent.sync_todos().await.unwrap());
     assert!(sent(&app).is_empty());
     assert_eq!(todos::unposted(&app.conn()).unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn a_group_somebody_else_is_in_is_never_used() {
+    let app = TestApp::new(vec![]);
+    settings(&app, false);
+    someones_group(&app);
+    posted(
+        &app,
+        "p1",
+        &todo_sync::encode(&[record("aaaaaaaaaaaaaaaa", "call the plumber")])[0],
+    );
+    add(&app, "buy milk");
+    assert!(!app.agent.sync_todos().await.unwrap());
+    assert!(sent(&app).is_empty());
+    assert_eq!(todos::listed(&app.conn()).unwrap().len(), 1, "only its own");
+}
+
+#[tokio::test]
+async fn nothing_is_posted_once_somebody_joined() {
+    let app = TestApp::new(vec![]);
+    settings(&app, true);
+    app.agent.sync_todos().await.unwrap();
+    app.fake.alone.lock().unwrap().clear();
+    add(&app, "buy milk");
+    let error = app.agent.sync_todos().await.unwrap_err();
+    assert!(error.to_string().contains("somebody else"), "{error}");
+    assert!(!sent(&app).iter().any(|s| s.contains("buy milk")));
+}
+
+#[tokio::test]
+async fn only_to_dos_the_user_posted_and_in_shape_are_taken() {
+    let app = TestApp::new(vec![]);
+    settings(&app, false);
+    known_group(&app);
+    let theirs = Message {
+        from_me: false,
+        sender: Jid("391@s.whatsapp.net".into()),
+        ..text(
+            "p1",
+            GROUP,
+            &todo_sync::encode(&[record("aaaaaaaaaaaaaaaa", "from somebody")])[0],
+            unix_now(),
+        )
+    };
+    sync::apply(&app.conn(), WaEvent::Message(theirs), None).unwrap();
+    let future = Record {
+        changed: unix_now() + 7 * 86_400,
+        ..record("bbbbbbbbbbbbbbbb", "forever newest")
+    };
+    let bad_due = Record {
+        due: Some("tomorrow".into()),
+        ..record("cccccccccccccccc", "bad due")
+    };
+    let bad_uid = record("x", "bad id");
+    let fine = record("dddddddddddddddd", "fine");
+    posted(
+        &app,
+        "p2",
+        &todo_sync::encode(&[future, bad_due, bad_uid, fine])[0],
+    );
+    app.agent.sync_todos().await.unwrap();
+    let texts: Vec<_> = todos::listed(&app.conn())
+        .unwrap()
+        .into_iter()
+        .map(|t| t.text)
+        .collect();
+    assert_eq!(texts, ["fine"]);
 }

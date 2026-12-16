@@ -4,10 +4,11 @@
 
 use std::time::Duration;
 
-use anyhow::Result;
+use anyhow::{Result, ensure};
 use frigo_core::db::{kv, messages, todos};
 use frigo_core::model::{Ack, Jid, MessageKind, Origin};
 use frigo_core::todo_sync::{self, GROUP_NAME, Payload};
+use frigo_core::unix_now;
 
 use crate::Agent;
 
@@ -26,20 +27,27 @@ impl Agent {
             return Ok(false);
         };
         let changed = self.take_posted(&group)?;
+        let asked = self
+            .runtime
+            .with_writer(|conn| Ok(kv::get(conn, ASKED)?.is_some()))?;
+        let due = self.runtime.with_writer(todos::unposted)?;
+        if !asked || !due.is_empty() {
+            // Somebody added to the group would read every to-do.
+            ensure!(
+                self.only_me(&group).await?,
+                "somebody else is in the group for the to-dos: they are not shared"
+            );
+        }
         if changed {
             self.write_page();
         }
-        if !self
-            .runtime
-            .with_writer(|conn| Ok(kv::get(conn, ASKED)?.is_some()))?
-        {
+        if !asked {
             // A PC linked later may not have what was posted before.
             if self.post(&group, &todo_sync::resend()).await? {
                 self.runtime
                     .with_writer(|conn| kv::put(conn, ASKED, b"1"))?;
             }
         }
-        let due = self.runtime.with_writer(todos::unposted)?;
         for (text, records) in todo_sync::encode(&due)
             .iter()
             .zip(due.chunks(todo_sync::PER_MESSAGE))
@@ -62,13 +70,21 @@ impl Agent {
         if let Some(group) = stored.and_then(|v| String::from_utf8(v).ok()) {
             return Ok(Some(Jid(group)));
         }
-        let found = self
+        // Only a group with nobody else in it: somebody could name theirs the same and add the user.
+        let named: Vec<Jid> = self
             .runtime
             .chats()?
             .into_iter()
             .filter(|c| c.is_group && !c.left && c.name == GROUP_NAME)
-            .min_by_key(|c| c.last_ts == 0)
-            .map(|c| c.jid);
+            .map(|c| c.jid)
+            .collect();
+        let mut found = None;
+        for group in named {
+            if self.only_me(&group).await? {
+                found = Some(group);
+                break;
+            }
+        }
         let group = match found {
             Some(group) => group,
             None if self.settings()?.here => {
@@ -93,6 +109,7 @@ impl Agent {
                 .unwrap_or(0);
             let mut changed = false;
             let mut last = read;
+            let now = unix_now();
             loop {
                 let found = messages::after_place(conn, group, (i64::MIN, last), 200)?;
                 let Some((newest, _)) = found.last() else {
@@ -100,15 +117,16 @@ impl Agent {
                 };
                 last = *newest;
                 for (_, message) in &found {
-                    // What this PC posted itself is already here.
-                    let theirs = message.origin != Some(Origin::Here);
+                    // Only what the user's other PC posted: what this PC posted is already here.
+                    let theirs = message.from_me && message.origin != Some(Origin::Here);
                     let said = message
                         .text
                         .as_deref()
                         .filter(|_| message.kind == MessageKind::Text);
                     match said.filter(|_| theirs).and_then(todo_sync::decode) {
                         Some(Payload::Todos(records)) => {
-                            for record in &records {
+                            let fit = records.iter().filter(|r| todo_sync::in_shape(r, now));
+                            for record in fit {
                                 match todos::merge(conn, record) {
                                     Ok(merged) => changed |= merged,
                                     Err(e) => tracing::warn!("a shared to-do was not taken: {e:#}"),
@@ -125,6 +143,11 @@ impl Agent {
             }
             Ok(changed)
         })
+    }
+
+    /// Whether the user is the only one in the group.
+    async fn only_me(&self, group: &Jid) -> Result<bool> {
+        Ok(self.runtime.members(group).await?.is_empty())
     }
 
     /// Sends one message to the group. Returns whether WhatsApp accepted it.

@@ -61,6 +61,42 @@ pub fn resend() -> String {
     })
 }
 
+/// Longest text a shared to-do may have.
+const MOST_CHARS: usize = 2_000;
+/// How far ahead of this PC's clock a change may be: more, and it would win over every later change.
+const AHEAD_SECS: i64 = 86_400;
+
+/// Whether a to-do from the other PC looks like one FrigoChat makes.
+pub fn in_shape(r: &Record, now: i64) -> bool {
+    let digits = |s: &str| s.bytes().all(|b| b.is_ascii_digit());
+    let day = |d: &str| {
+        d.len() == 10 && d.split('-').map(str::len).eq([4, 2, 2]) && digits(&d.replace('-', ""))
+    };
+    let due = r
+        .due
+        .as_deref()
+        .is_none_or(|due| match due.split_once('T') {
+            Some((d, t)) => {
+                day(d)
+                    && t.len() == 5
+                    && t.split(':').map(str::len).eq([2, 2])
+                    && digits(&t.replace(':', ""))
+            }
+            None => day(due),
+        });
+    let short = |s: &str| s.chars().count() <= MOST_CHARS;
+    r.uid.len() == 16
+        && r.uid.bytes().all(|b| b.is_ascii_hexdigit())
+        && !r.text.trim().is_empty()
+        && short(&r.text)
+        && short(r.evidence.as_deref().unwrap_or_default())
+        && r.category.chars().count() <= 40
+        && crate::db::todos::State::parse(&r.state).is_ok()
+        && due
+        && r.created <= now + AHEAD_SECS
+        && r.changed <= now + AHEAD_SECS
+}
+
 /// What a message of the group says; `None` for anything else.
 pub fn decode(text: &str) -> Option<Payload> {
     let json = text.strip_prefix(HEADER)?.trim_start();
