@@ -24,9 +24,23 @@ pub fn display_name(conn: &Connection, jid: &Jid) -> Result<String> {
     Ok(known_name(conn, jid)?.unwrap_or_else(|| fallback_name(jid)))
 }
 
-/// Shows the people mentioned in a text by name.
+/// Shows the people mentioned in a text by name, and the user as "You".
 pub fn name_mentions(conn: &Connection, text: &str) -> String {
+    if !text.contains('@') {
+        return text.to_string();
+    }
+    let own = super::kv::get(conn, super::kv::OWN_ADDRESS)
+        .ok()
+        .flatten()
+        .and_then(|a| String::from_utf8(a).ok());
+    let own_number = own
+        .as_deref()
+        .and_then(|a| a.split_once('@'))
+        .map(|(n, _)| n.to_string());
     mentions::replace(text, |number| {
+        if own_number.as_deref() == Some(number) {
+            return Some("You".to_string());
+        }
         ["s.whatsapp.net", "lid"].iter().find_map(|server| {
             known_name(conn, &Jid(format!("{number}@{server}")))
                 .ok()

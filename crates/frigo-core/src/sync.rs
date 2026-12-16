@@ -854,6 +854,23 @@ mod tests {
     }
 
     #[test]
+    fn a_mention_of_the_user_shows_you() {
+        let db = Db::new();
+        crate::db::kv::put(
+            &db.conn,
+            crate::db::kv::OWN_ADDRESS,
+            b"390000000001@s.whatsapp.net",
+        )
+        .unwrap();
+        let mut first = msg("1", NOW);
+        first.text = Some("@390000000001 vieni?".into());
+        db.apply(WaEvent::Message(first));
+        assert_eq!(db.chat(ANNA).last_preview, "@You vieni?");
+        let page = crate::db::views::page(&db.conn, &jid(ANNA), None, 10).unwrap();
+        assert_eq!(page[0].display, "@You vieni?");
+    }
+
+    #[test]
     fn connection_events_pass_through() {
         let db = Db::new();
         assert_eq!(

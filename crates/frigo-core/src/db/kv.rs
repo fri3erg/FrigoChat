@@ -5,6 +5,9 @@ use rusqlite::{Connection, OptionalExtension};
 
 use crate::crypto;
 
+/// The user's own address, kept for when the app is not connected.
+pub const OWN_ADDRESS: &str = "own_address";
+
 pub fn get(conn: &Connection, key: &str) -> Result<Option<Vec<u8>>> {
     Ok(conn
         .query_row("SELECT value FROM kv WHERE key = ?1", [key], |r| r.get(0))

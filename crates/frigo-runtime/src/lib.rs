@@ -25,7 +25,7 @@ use tokio::sync::{Notify, Semaphore};
 /// The name of the user's chat with themselves.
 const OWN_CHAT: &str = "Me (notes to self)";
 /// Where the user's address is kept, for when there is no connection.
-const OWN_ADDRESS: &str = "own_address";
+use frigo_core::db::kv::OWN_ADDRESS;
 /// How long WhatsApp lets a message be deleted for everybody.
 const DELETE_WITHIN_SECS: i64 = 2 * 86_400 + 12 * 3_600;
 /// WhatsApp's own limit.
