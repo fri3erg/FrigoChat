@@ -145,5 +145,5 @@ Taken as tagging people in a group (WhatsApp's mentions); the user can correct t
 - Sent as WhatsApp mentions: the text carries `@<number>` and `context_info.mentioned_jid` lists the people; the box
   shows names, and the conversion happens when sending.
 - `WaClient::send_text` gains `mentions: &[Jid]`; `Runtime::send_text` takes them from the window.
-- [ ] Tests: `mentions_are_sent_with_the_message` (adapter: text and `mentioned_jid`), browser checks for the list.
-- [ ] Commit `feat: tag people in groups`.
+- [x] Tests: `mentions_are_sent_with_the_message` (adapter: text and `mentioned_jid`), browser checks for the list.
+- [x] Commit `feat: tag people in groups`.

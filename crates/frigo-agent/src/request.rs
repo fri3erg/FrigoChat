@@ -68,6 +68,10 @@ pub(crate) struct Kept {
     pub chat: Jid,
     pub name: String,
     pub what: What,
+    /// When it was kept: a message the user sends after that may be this one.
+    pub since: i64,
+    /// Whether it also waits in the chat's message box in FrigoChat.
+    pub drafted: bool,
 }
 
 pub(crate) enum What {
@@ -366,6 +370,58 @@ impl Agent {
         }
     }
 
+    /// Puts each kept text in its chat's message box too, so the user can check and send it there.
+    /// Best effort: a box in use stays as it is.
+    pub async fn draft_kept(&self) {
+        let items: Vec<(usize, Jid, Option<String>, Vec<String>, Option<String>)> = self
+            .talk()
+            .kept
+            .iter()
+            .enumerate()
+            .filter_map(|(i, k)| match &k.what {
+                What::Text {
+                    text,
+                    files,
+                    reply_to,
+                } => Some((
+                    i,
+                    k.chat.clone(),
+                    text.clone(),
+                    files.clone(),
+                    reply_to.clone(),
+                )),
+                _ => None,
+            })
+            .collect();
+        for (i, chat, text, files, reply_to) in items {
+            let chat = Refs::chat(&chat);
+            let drafted = self
+                .draft(&chat, text.as_deref(), &files, reply_to.as_deref())
+                .await
+                .is_ok_and(|a| a.starts_with("Drafted"));
+            if let Some(k) = self.talk().kept.get_mut(i) {
+                k.drafted = drafted;
+            }
+        }
+    }
+
+    /// The user already sent this text to that chat themselves, after it was kept.
+    fn sent_by_user(&self, item: &Kept) -> bool {
+        let What::Text {
+            text: Some(text), ..
+        } = &item.what
+        else {
+            return false;
+        };
+        self.runtime
+            .with_writer(|conn| messages::after(conn, &item.chat, item.since - 1, 500))
+            .is_ok_and(|found| {
+                found
+                    .iter()
+                    .any(|m| m.from_me && m.text.as_deref().map(str::trim) == Some(text.trim()))
+            })
+    }
+
     /// After Claude: asks the user to confirm what was kept, if anything.
     pub fn end_request(&self) -> Result<()> {
         let own = self
@@ -376,7 +432,14 @@ impl Agent {
             .talk()
             .kept
             .iter()
-            .map(|k| format!("→ {}: {}", k.name, about(&k.what)))
+            .map(|k| {
+                let draft = if k.drafted {
+                    " (also a draft in FrigoChat)"
+                } else {
+                    ""
+                };
+                format!("→ {}: {}{draft}", k.name, about(&k.what))
+            })
             .collect();
         if lines.is_empty() {
             return Ok(());
@@ -399,6 +462,17 @@ impl Agent {
         let kept = std::mem::take(&mut self.talk().kept);
         ensure!(!kept.is_empty(), "nothing is waiting to be sent");
         for item in kept {
+            if self.sent_by_user(&item) {
+                self.say(
+                    &own,
+                    &format!(
+                        "🔶 You already sent it to {}: {}",
+                        item.name,
+                        about(&item.what)
+                    ),
+                )?;
+                continue;
+            }
             let chat = Refs::chat(&item.chat);
             let done = match &item.what {
                 What::Text {
@@ -492,6 +566,8 @@ impl Agent {
             chat: chat.jid.clone(),
             name: chat.name.clone(),
             what,
+            since: unix_now(),
+            drafted: false,
         });
         format!("Kept for “{}”: {KEPT}", chat.name)
     }
@@ -710,6 +786,9 @@ impl Agent {
             ran = run().await;
         }
         drop(running);
+        if matches!(ran, Ok(Some(_))) {
+            self.draft_kept().await;
+        }
         self.finish_request(ran)?;
         Ok(true)
     }

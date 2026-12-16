@@ -235,7 +235,7 @@ async fn the_request_tools_are_these() {
     let app = with_people();
     on(&app);
     request(&app, "1", "@claude hi");
-    for tool in ["draft", "inbox", "apply", "ask_user"] {
+    for tool in ["inbox", "apply", "ask_user"] {
         let (text, failed) = call(&app, tool, serde_json::json!({})).await;
         assert!(failed, "{tool}: {text}");
     }
@@ -921,4 +921,81 @@ async fn a_message_without_origin_from_after_origins_were_noted_stays_hidden() {
     let found = app.agent.next_request().unwrap().unwrap();
     let input = app.agent.request_input(&found);
     assert!(!input.contains("planted reply target"), "{input}");
+}
+
+#[tokio::test]
+async fn a_request_can_leave_a_draft() {
+    let app = with_people();
+    on(&app);
+    request(&app, "1", "@claude prepara un messaggio per il gruppo");
+    let (text, failed) = call(
+        &app,
+        "draft",
+        serde_json::json!({ "chat": app.chat(GROUP), "text": "ciao a tutti" }),
+    )
+    .await;
+    assert!(!failed, "{text}");
+    let drafts = app.desk.drafts.lock().unwrap();
+    assert_eq!(
+        drafts
+            .iter()
+            .map(|d| (d.chat.0.as_str(), d.text.as_str()))
+            .collect::<Vec<_>>(),
+        [(GROUP, "ciao a tutti")]
+    );
+    assert!(sent(&app).is_empty());
+}
+
+#[tokio::test]
+async fn a_kept_message_is_also_left_as_a_draft() {
+    let app = with_people();
+    on(&app);
+    request(&app, "1", "@claude tell the group hi");
+    call(
+        &app,
+        "send",
+        serde_json::json!({ "chat": app.chat(GROUP), "text": "hi all!" }),
+    )
+    .await;
+    app.agent.draft_kept().await;
+    app.agent.end_request().unwrap();
+    assert_eq!(app.desk.drafts.lock().unwrap().len(), 1);
+    assert!(
+        own_texts(&app)
+            .iter()
+            .any(|t| t.contains("Send this?") && t.contains("draft in FrigoChat")),
+        "{:?}",
+        own_texts(&app)
+    );
+    assert!(sent(&app).is_empty());
+}
+
+#[tokio::test]
+async fn ok_after_sending_the_draft_yourself_sends_nothing_twice() {
+    let app = with_people();
+    on(&app);
+    request(&app, "1", "@claude tell the group hi");
+    call(
+        &app,
+        "send",
+        serde_json::json!({ "chat": app.chat(GROUP), "text": "hi all!" }),
+    )
+    .await;
+    app.agent.end_request().unwrap();
+    // The user sent the draft from FrigoChat.
+    store(
+        &app,
+        Message {
+            from_me: true,
+            origin: Some(Origin::Here),
+            ..text("x", GROUP, "hi all!", unix_now())
+        },
+    );
+    app.agent.send_kept().await.unwrap();
+    assert!(sent(&app).is_empty(), "{:?}", sent(&app));
+    assert!(
+        own_texts(&app).iter().any(|t| t.contains("already sent")),
+        "{:?}",
+        own_texts(&app)
+    );
 }

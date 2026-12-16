@@ -396,8 +396,8 @@ mod tests {
             .take_while(|a| a.starts_with("mcp__"))
             .map(String::as_str)
             .collect();
-        assert_eq!(allowed.len(), 20);
-        assert!(allowed.contains(&"mcp__frigo__reply") && !allowed.contains(&"mcp__frigo__draft"));
+        assert_eq!(allowed.len(), 21);
+        assert!(allowed.contains(&"mcp__frigo__reply") && allowed.contains(&"mcp__frigo__draft"));
         // Only tool search: without it every connected app's tools load in full, and with many apps that is too long.
         assert!(args.windows(2).any(|w| w == ["--tools", "ToolSearch"]));
         assert!(args.iter().any(|a| a == "ToolSearch"));

@@ -23,13 +23,14 @@ pub(crate) const CHECK_TOOLS: [&str; 4] = ["inbox", "context", "apply", "ask_use
 /// How a request's token starts.
 pub(crate) const REQUEST_TOKEN: &str = "r-";
 /// The tools of a request from the own chat.
-pub(crate) const REQUEST_TOOLS: [&str; 13] = [
+pub(crate) const REQUEST_TOOLS: [&str; 14] = [
     "find_chats",
     "read_chat",
     "search_messages",
     "get_file",
     "find_files",
     "send",
+    "draft",
     "forward",
     "create_poll",
     "change_chat",
