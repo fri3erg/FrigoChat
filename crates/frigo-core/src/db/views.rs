@@ -20,6 +20,14 @@ pub struct MessageView {
     pub quoted: Option<Quoted>,
     /// The votes, for a poll.
     pub poll: Option<Tally>,
+    /// Who reacted with what: the user first, as "You".
+    pub reacted: Vec<Reacted>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Reacted {
+    pub name: String,
+    pub emoji: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -46,7 +54,27 @@ pub fn view(conn: &Connection, message: Message) -> Result<MessageView> {
         }),
         None => None,
     };
+    let own = contacts::own_number(conn);
+    let mut reacted = Vec::new();
+    for (by, emoji) in &message.reactions {
+        let mine = own.as_deref() == by.0.split_once('@').map(|(n, _)| n);
+        let name = if mine {
+            "You".to_string()
+        } else {
+            contacts::display_name(conn, by)?
+        };
+        let reaction = Reacted {
+            name,
+            emoji: emoji.clone(),
+        };
+        if mine {
+            reacted.insert(0, reaction);
+        } else {
+            reacted.push(reaction);
+        }
+    }
     Ok(MessageView {
+        reacted,
         sender_name: contacts::display_name(conn, &message.sender)?,
         display: contacts::name_mentions(
             conn,

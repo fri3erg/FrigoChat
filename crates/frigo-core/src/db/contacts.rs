@@ -29,14 +29,7 @@ pub fn name_mentions(conn: &Connection, text: &str) -> String {
     if !text.contains('@') {
         return text.to_string();
     }
-    let own = super::kv::get(conn, super::kv::OWN_ADDRESS)
-        .ok()
-        .flatten()
-        .and_then(|a| String::from_utf8(a).ok());
-    let own_number = own
-        .as_deref()
-        .and_then(|a| a.split_once('@'))
-        .map(|(n, _)| n.to_string());
+    let own_number = own_number(conn);
     mentions::replace(text, |number| {
         if own_number.as_deref() == Some(number) {
             return Some("You".to_string());
@@ -47,6 +40,12 @@ pub fn name_mentions(conn: &Connection, text: &str) -> String {
                 .flatten()
         })
     })
+}
+
+/// The number of the user's own address, if the app knows it.
+pub fn own_number(conn: &Connection) -> Option<String> {
+    let own = String::from_utf8(super::kv::get(conn, super::kv::OWN_ADDRESS).ok()??).ok()?;
+    Some(own.split_once('@')?.0.to_string())
 }
 
 /// The name the user saved for somebody in their address book, if they did.

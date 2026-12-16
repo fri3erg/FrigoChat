@@ -654,6 +654,30 @@ mod tests {
     }
 
     #[test]
+    fn a_message_shows_who_reacted_with_what() {
+        let db = Db::new();
+        crate::db::kv::put(
+            &db.conn,
+            crate::db::kv::OWN_ADDRESS,
+            b"390000000001@s.whatsapp.net",
+        )
+        .unwrap();
+        db.apply(name("393331112222@s.whatsapp.net", "Bea", true));
+        db.apply(WaEvent::Message(msg("1", NOW)));
+        db.apply(react("393331112222@s.whatsapp.net", "😂"));
+        db.apply(react("390000000001@s.whatsapp.net", "👍"));
+        db.apply(react("393339990000@s.whatsapp.net", "❤️"));
+        let page = crate::db::views::page(&db.conn, &jid(ANNA), None, 10).unwrap();
+        let by: Vec<(&str, &str)> = page[0]
+            .reacted
+            .iter()
+            .map(|r| (r.name.as_str(), r.emoji.as_str()))
+            .collect();
+        // The user first, as on the phone.
+        assert_eq!(by, [("You", "👍"), ("Bea", "😂"), ("+393339990000", "❤️")]);
+    }
+
+    #[test]
     fn the_real_message_replaces_one_that_could_not_be_read() {
         let db = Db::new();
         let unreadable = Message {

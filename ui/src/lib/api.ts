@@ -55,6 +55,8 @@ export interface Message {
   media: Media | null
   status: 'failed' | 'pending' | 'sent' | 'delivered' | 'read'
   reactions: [Jid, string][]
+  /** Who reacted with what: the user first, as "You". */
+  reacted: { name: string; emoji: string }[]
   /** The sender changed the text later. */
   edited: boolean
   /** Passed on from another chat. */

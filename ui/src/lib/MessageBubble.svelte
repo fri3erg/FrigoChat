@@ -47,12 +47,21 @@
 
   function click(e: MouseEvent) {
     // Not when it was for a link or a photo, or to select text.
-    if (e.detail !== 1 || (e.target as Element).closest('a, button, video, input') || getSelection()?.toString()) return
+    if (e.detail !== 1 || (e.target as Element).closest('a, button, video, input, .who') || getSelection()?.toString()) return
     onclicked()
   }
 
   let bubble = $state<HTMLDivElement>()
   let choosing = $state(false)
+  /** The list of who reacted with what, opened from the reactions under the bubble. */
+  let who = $state<HTMLDivElement>()
+  function showWho(e: MouseEvent) {
+    const at = (e.currentTarget as HTMLElement).getBoundingClientRect()
+    if (!who) return
+    who.style.top = `${Math.min(at.bottom + 6, innerHeight - 260)}px`
+    who.style.left = `${Math.min(at.left, innerWidth - 260)}px`
+    who.togglePopover()
+  }
 
   function menu(e: MouseEvent) {
     if ((e.target as Element).closest('a')) return
@@ -113,9 +122,22 @@
       {#if message.from_me}<Ticks status={message.status} />{/if}
     </span>
     {#if reactions.length}
-      <button class="reactions" title="React" onclick={() => (choosing = !choosing)}>
+      <button class="reactions" title="Who reacted" aria-haspopup="dialog" onclick={showWho}>
         {reactions.join('')}{#if message.reactions.length > 1}<small>{message.reactions.length}</small>{/if}
       </button>
+      <div class="who" popover="auto" bind:this={who} role="dialog" aria-label="Reactions">
+        <ul>
+          {#each message.reacted as r, i (i)}
+            <li>
+              <span class="emoji">{r.emoji}</span>
+              <span class="clip">{r.name}</span>
+              {#if i === 0 && mine && r.name === 'You'}
+                <button class="remove" onclick={() => (who?.hidePopover(), choose(mine))}>Remove</button>
+              {/if}
+            </li>
+          {/each}
+        </ul>
+      </div>
     {/if}
   </div>
   <div class="actions" class:choosing>
@@ -287,6 +309,44 @@
   .mine .reactions {
     left: auto;
     right: 8px;
+  }
+  .who {
+    position: fixed;
+    inset: auto;
+    width: 250px;
+    max-height: 250px;
+    margin: 0;
+    padding: 6px 0;
+    overflow-y: auto;
+    border: 1px solid var(--shelf);
+    border-radius: 10px;
+    background: var(--door);
+    color: var(--ink);
+    box-shadow: 0 6px 24px rgb(0 0 0 / 0.35);
+    user-select: none;
+  }
+  .who ul {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  .who li {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 6px 14px;
+  }
+  .who .emoji {
+    font-size: 18px;
+  }
+  .who .clip {
+    flex: 1;
+    min-width: 0;
+  }
+  .who .remove {
+    color: var(--quiet);
+    font-size: 12.5px;
+    text-decoration: underline;
   }
   .reactions small {
     margin-left: 4px;

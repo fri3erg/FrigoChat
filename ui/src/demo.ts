@@ -35,8 +35,12 @@ function message(chat: string, sender: string, name: string, ago: number, more: 
     forwarded: false,
     poll: null,
     ...more,
+    reacted: named(more.reactions ?? []),
   }
 }
+const NAMES: Record<string, string> = { [ADA]: 'Ada', [BRUNO]: 'Bruno' }
+const named = (reactions: [string, string][]) =>
+  [...reactions].sort(([a], [b]) => +(b === ME) - +(a === ME)).map(([by, emoji]) => ({ name: by === ME ? 'You' : (NAMES[by] ?? by), emoji }))
 const media = (mime: string, size: number, state: 'ready' | 'not_downloaded' | 'failed', local_path: string | null = null) => ({ mime, size, state, local_path })
 
 /** A quiet tone as a WAV file, to play in the demo. */
@@ -234,7 +238,8 @@ mockIPC(
         const all = store[args.chat]
         const i = all.findIndex((m) => m.id === args.id)
         const others = all[i].reactions.filter(([by]) => by !== ME)
-        all[i] = { ...all[i], reactions: args.emoji ? [...others, [ME, args.emoji]] : others }
+        const reactions: [string, string][] = args.emoji ? [...others, [ME, args.emoji]] : others
+        all[i] = { ...all[i], reactions, reacted: named(reactions) }
         say({ type: 'message_updated', data: { chat: args.chat, id: args.id } })
         return
       }
