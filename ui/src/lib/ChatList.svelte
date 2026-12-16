@@ -280,8 +280,9 @@
     height: 17px;
     padding: 0 4px;
     border-radius: 9px;
-    background: var(--green);
+    background: var(--magnet-shine), var(--green);
     color: var(--on-green);
+    box-shadow: var(--magnet-shadow);
     font-size: 11px;
     font-weight: 700;
     line-height: 17px;
@@ -419,13 +420,13 @@
     border-radius: 11px;
     text-align: center;
     font: 600 12.5px/21px var(--name-font);
-    background: var(--green);
+    background: var(--magnet-shine), var(--green);
     color: var(--on-green);
-    box-shadow: 0 1px 2px rgb(10 40 40 / 0.3);
+    box-shadow: var(--magnet-shadow);
+    font-variant-numeric: tabular-nums;
   }
   .magnet.muted {
-    background: var(--shelf);
+    background: var(--magnet-shine), var(--shelf);
     color: var(--ink);
-    box-shadow: none;
   }
 </style>

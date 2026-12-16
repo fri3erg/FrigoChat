@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte'
   import { checkNow, listTodos, onTodosChanged, setTodoDue, setTodoState, type Todo, type Todos } from './api'
+  import { dueDate, dueKind } from './due'
   import { attempt, session } from './session.svelte'
 
   const CATEGORIES = [
@@ -82,17 +83,10 @@
     return d.toDateString() === new Date(now).toDateString() ? clock(d) : `${words(d)} ${clock(d)}`
   }
   /** The due time as a date, at the end of the day when it has no time. */
-  function dueDate(due: string) {
-    const [day, time] = due.split('T')
-    const [y, m, d] = day.split('-').map(Number)
-    const [h, min] = (time ?? '23:59').split(':').map(Number)
-    return new Date(y, m - 1, d, h, min)
-  }
   const dueText = (due: string) => {
     const d = dueDate(due)
     return due.includes('T') ? `${words(d)} ${clock(d)}` : words(d)
   }
-  const overdue = (t: Todo) => !!t.due && (t.state === 'open' || t.state === 'probably_done') && dueDate(t.due).getTime() < now
 
   /** When the next check may run: it only does with something new, between 9 and 19. */
   const next = $derived.by(() => {
@@ -133,8 +127,8 @@
               </div>
               <div class="meta">
                 {#if todo.due}
-                  {#if overdue(todo)}<span class="overdue">Overdue: {dueText(todo.due)}</span>
-                  {:else}<span>Due {dueText(todo.due)}</span>{/if}
+                  {@const kind = closed ? 'later' : dueKind(todo.due, now)}
+                  <span class="chip {kind}">{kind === 'overdue' ? 'Overdue' : 'Due'} {dueText(todo.due)}</span>
                 {/if}
                 <span>Added {at(todo.created)}</span>
                 {#if todo.state === 'done'}<span>Done {at(todo.changed)}</span>{/if}
@@ -257,9 +251,22 @@
     color: var(--quiet);
     font-size: 13px;
   }
-  .overdue {
+  /* Deadlines as chips: red when past, amber when later today, quiet otherwise. */
+  .chip {
+    padding: 0 8px;
+    border-radius: 10px;
+    background: var(--shelf);
+    color: var(--ink);
+    font: 600 12.5px/20px var(--name-font);
+    font-variant-numeric: tabular-nums;
+  }
+  .chip.overdue {
+    background: light-dark(#fbe1de, #3d0f0c);
     color: var(--danger);
-    font-weight: 600;
+  }
+  .chip.today {
+    background: light-dark(#fdebc8, #3a2600);
+    color: var(--amber);
   }
   .evidence {
     grid-column: 1;

@@ -76,6 +76,7 @@ const store: Record<string, MessageView[]> = {
     message(GROUP, BRUNO, 'Bruno', 3900, { kind: { type: 'document', file_name: 'Fridge manual, final version with corrections.pdf' }, media: media('application/pdf', 2_400_000, 'not_downloaded') }),
     message(GROUP, ADA, 'Ada', 3000, { kind: { type: 'video' }, display: '🎬 Video', media: media('video/mp4', 12_000_000, 'not_downloaded') }),
     message(GROUP, ADA, 'Ada', 2000, { kind: { type: 'sticker' }, display: '💟 Sticker', media: media('image/webp', 30_000, 'ready', picture(300, 300, '#f2b84b')) }),
+    message(GROUP, ME, 'Me', 1100, { text: '🔶 Sent to Ada: “Saturday at ten, bring the van keys”', status: 'read' }),
     message(GROUP, ME, 'Me', 1000, { text: '🙏', status: 'delivered' }),
     message(GROUP, ME, 'Me', 900, { text: 'Saturday at ten then. I need two people to carry it up the stairs, third floor, no lift.', status: 'failed' }),
   ],
@@ -136,6 +137,7 @@ let todos: Todo[] = [
   { id: 1, text: 'Call the plumber', category: 'everyday', due: day(1, '18:00'), state: 'open', evidence: null, created: ago(7200), changed: ago(7200) },
   { id: 2, text: 'Buy milk', category: 'everyday', due: null, state: 'probably_done', evidence: 'Ada said she bought it', created: ago(90_000), changed: ago(3600) },
   { id: 3, text: 'Dentist appointment', category: 'reminder', due: day(-1, '10:00'), state: 'open', evidence: null, created: ago(200_000), changed: ago(200_000) },
+  { id: 5, text: 'Book the van', category: 'everyday', due: day(0, '23:30'), state: 'open', evidence: null, created: ago(3000), changed: ago(3000) },
   { id: 4, text: 'Pay the rent', category: 'everyday', due: null, state: 'done', evidence: null, created: ago(300_000), changed: ago(5400) },
 ]
 

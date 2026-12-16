@@ -308,8 +308,9 @@
     height: 21px;
     padding: 0 6px;
     border-radius: 11px;
-    background: var(--green);
+    background: var(--magnet-shine), var(--green);
     color: var(--on-green);
+    box-shadow: var(--magnet-shadow);
     font: 600 12px/21px var(--name-font);
     font-variant-numeric: tabular-nums;
     text-align: center;

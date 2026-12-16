@@ -5,6 +5,7 @@ import type { Chat } from '../src/lib/api.ts'
 import { oldChats, silentGroups } from '../src/lib/cleanup.ts'
 import { searchEmojis, type Group } from '../src/lib/emojis.ts'
 import { excerpt } from '../src/lib/excerpt.ts'
+import { dueKind } from '../src/lib/due.ts'
 import { draftPreview, placed, replaceable } from '../src/lib/drafts.ts'
 import { mergeNewest } from '../src/lib/merge.ts'
 import { isOnlyEmoji, marks, parse } from '../src/lib/text.ts'
@@ -188,4 +189,14 @@ test('the jump down button counts what others wrote since the user was at the bo
   assert.equal(newSince(chat, '4'), 0)
   assert.equal(newSince(chat, null), 0)
   assert.equal(newSince(chat, 'gone'), 0)
+})
+
+test('a deadline chip says whether it is past, today or later', () => {
+  const now = new Date(2026, 11, 16, 10, 0).getTime()
+  assert.equal(dueKind('2026-12-15', now), 'overdue')
+  assert.equal(dueKind('2026-12-16T09:00', now), 'overdue')
+  // A day without a time lasts until its end.
+  assert.equal(dueKind('2026-12-16', now), 'today')
+  assert.equal(dueKind('2026-12-16T18:00', now), 'today')
+  assert.equal(dueKind('2026-12-17T08:00', now), 'later')
 })

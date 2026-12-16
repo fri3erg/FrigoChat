@@ -37,6 +37,8 @@
   const placeholder = $derived(!hasMedia && kind !== 'text' && kind !== 'poll')
   const hasText = $derived(kind !== 'sticker' && !!message.text?.trim())
   const bare = $derived(kind === 'sticker' && hasMedia)
+  /** Written by the assistant in the own chat: its messages start with its mark. */
+  const assistant = $derived(message.from_me && !!message.text?.startsWith('🔶'))
   const large = $derived(kind === 'text' && isOnlyEmoji(message.display))
   const mine = $derived(message.reactions.find(([by]) => by === session.me)?.[1])
   const reactions = $derived([...new Set(message.reactions.map(([, emoji]) => emoji))])
@@ -78,7 +80,7 @@
 <div class="row" class:mine={message.from_me}>
   <!-- With the keyboard, messages are picked with Ctrl+Space and the arrows. -->
   <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-  <div class="bubble" bind:this={bubble} class:bare class:clicked class:found onclick={click} oncontextmenu={menu} class:selected class:reacted={reactions.length}>
+  <div class="bubble" bind:this={bubble} class:bare class:assistant class:clicked class:found onclick={click} oncontextmenu={menu} class:selected class:reacted={reactions.length}>
     {#if showName}<div class="name" style:--hue={hue(message.sender)}>{message.sender_name}</div>{/if}
     {#if message.forwarded}<div class="forwarded">↪ Forwarded</div>{/if}
     {#if message.quoted_id}
@@ -161,6 +163,7 @@
     padding: 6px 10px;
     border-radius: 4px 12px 12px;
     background: var(--theirs);
+    box-shadow: 0 1px 1px var(--bubble-shade);
     overflow-wrap: anywhere;
     user-select: text;
   }
@@ -170,6 +173,12 @@
   }
   .bubble.bare {
     background: none;
+    box-shadow: none;
+  }
+  /* The assistant's messages: an amber edge, like its 🔶, so they stand apart from the user's own notes. */
+  .bubble.assistant {
+    border-left: 3px solid var(--amber);
+    background: linear-gradient(to right, light-dark(rgb(255 181 71 / 0.16), rgb(255 181 71 / 0.07)), transparent 45%), var(--mine);
   }
   .bubble.reacted {
     margin-bottom: 18px;
@@ -239,6 +248,7 @@
     color: var(--quiet);
   }
   .meta {
+    font-variant-numeric: tabular-nums;
     float: right;
     display: inline-flex;
     align-items: center;

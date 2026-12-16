@@ -1,19 +1,27 @@
 :root {
   color-scheme: light dark;
-  --door: light-dark(#ffffff, #000000);
+  /* Dark: black inside, as the user likes it; the door, the bars around it, is a cool enamel a step above. */
+  --door: light-dark(#ffffff, #0b1114);
   --inside: light-dark(#e9f0f1, #000000);
-  --shelf: light-dark(#cbd9db, #12271b);
-  --ink: light-dark(#13211f, #e3e9e5);
-  --quiet: light-dark(#566866, #84948a);
-  --mine: light-dark(#d3f6df, #0a3a20);
-  --theirs: light-dark(#ffffff, #0f1512);
-  --hover: light-dark(#f1f6f6, #0a1610);
-  --open: light-dark(#e0ecec, #0b2818);
-  --green: light-dark(#25d366, #17703c);
-  --on-green: light-dark(#06351a, #f0fff5);
-  --green-ink: light-dark(#08743a, #35a266);
+  --shelf: light-dark(#cbd9db, #1e2a2e);
+  --ink: light-dark(#13211f, #e6eced);
+  --quiet: light-dark(#566866, #8a999d);
+  --mine: light-dark(#d3f6df, #0b4430);
+  --theirs: light-dark(#ffffff, #151d20);
+  --hover: light-dark(#f1f6f6, #121a1e);
+  --open: light-dark(#e0ecec, #10302a);
+  --green: light-dark(#25d366, #2bd673);
+  --on-green: light-dark(#06351a, #03230f);
+  --green-ink: light-dark(#08743a, #4bd98a);
   --read: light-dark(#1a78c8, #5bb8ff);
-  --danger: light-dark(#b3261e, #ff9b92);
+  --danger: light-dark(#b3261e, #ff8f85);
+  /* The assistant's colour, like its 🔶: the one warm colour among the cool ones. */
+  --amber: light-dark(#a65800, #ffb547);
+  /* A counter looks like a fridge magnet: lit from above, sitting on the door. */
+  --magnet-shine: radial-gradient(130% 100% at 30% 15%, rgb(255 255 255 / 0.5), transparent 55%);
+  --magnet-shadow: 0 1px 1px rgb(0 0 0 / 0.3), 0 2px 6px rgb(0 0 0 / 0.3), inset 0 -1.5px 0 rgb(0 0 0 / 0.16);
+  /* What lifts a white bubble off the light inside; nothing on black. */
+  --bubble-shade: light-dark(rgb(11 30 30 / 0.14), transparent);
   --name-font: Bahnschrift, 'Segoe UI Variable Display', 'Segoe UI', sans-serif;
   font: 14.5px/1.4 'Segoe UI Variable Text', 'Segoe UI', sans-serif;
   color: var(--ink);
@@ -32,11 +40,15 @@
   min-height: 44px;
   border: 3px solid transparent;
   border-radius: 5px;
-  background: light-dark(#b4c4c6, #1d4430) content-box;
+  background: light-dark(#b4c4c6, #2a383d) content-box;
 }
 ::-webkit-scrollbar-thumb:hover {
   border-width: 2px;
   background-color: var(--green);
+}
+/* Times and counts with digits of one width, so they line up and don't jump. */
+time {
+  font-variant-numeric: tabular-nums;
 }
 html,
 body,
