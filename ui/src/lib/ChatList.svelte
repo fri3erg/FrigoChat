@@ -17,7 +17,8 @@
     chats: Chat[]
     all: Chat[]
     /** Chats where something waits to be sent. */
-    drafted: Set<Jid>
+    /** What waits in the message box of other chats. */
+    drafted: Record<Jid, string>
     /** Whether the archived chats are listed. */
     archive: boolean
     open: Jid | null
@@ -239,7 +240,7 @@
     <Avatar jid={chat.jid} name={chat.name} group={chat.is_group} />
     <span class="name clip">{chat.name}</span>
     <time class:unread={chat.unread}>{listTime(chat.last_ts)}</time>
-    <span class="preview clip">{#if drafted.has(chat.jid)}<strong>Draft</strong>{/if} {chat.last_preview}</span>
+    <span class="preview clip">{#if chat.jid in drafted}<strong class="draft">Draft:</strong> {drafted[chat.jid]}{:else}{chat.last_preview}{/if}</span>
     <span class="marks">
       {#if chat.muted}
         <svg viewBox="0 0 24 24" width="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" role="img" aria-label="Muted">

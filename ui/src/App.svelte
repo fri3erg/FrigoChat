@@ -9,6 +9,7 @@
   import AskToSend from './lib/AskToSend.svelte'
   import ChatList from './lib/ChatList.svelte'
   import Composer, { attached, busy, type Draft } from './lib/Composer.svelte'
+  import { draftPreview, placed, replaceable } from './lib/drafts'
   import { Conversation } from './lib/conversation.svelte'
   import ConversationView from './lib/ConversationView.svelte'
   import TodoBoard from './lib/TodoBoard.svelte'
@@ -88,9 +89,15 @@
   /** Nothing more arrives until the user does something. */
   const stopped = $derived(status?.type === 'qr' || status?.type === 'logged_out' || (!!offline && !offline.retry))
 
-  const inUse = (d: Draft | undefined) => !!d && (!!d.text.trim() || !!d.quote || d.files.length > 0)
   /** Chats where something waits to be sent. */
-  const drafted = $derived(new Set(Object.keys(drafts).filter((jid) => jid !== open?.chat && inUse(drafts[jid]))))
+  const drafted = $derived(
+    Object.fromEntries(
+      Object.entries(drafts).flatMap(([jid, d]) => {
+        const preview = jid === open?.chat ? null : draftPreview(d)
+        return preview === null ? [] : [[jid, preview]]
+      }),
+    ) as Record<Jid, string>,
+  )
 
   let going: string | null = null
   let unmark: ReturnType<typeof setTimeout>
@@ -189,8 +196,9 @@
     // Not under the user's hands: what they are typing would go there.
     if (jid === open?.chat && document.hasFocus()) return answerDesk(id, 'open')
     const quote = quoted ? await getMessage(jid, quoted).catch(() => null) : null
-    if (inUse(drafts[jid]) || busy.has(jid)) return answerDesk(id, 'in_use')
-    drafts[jid] = { text, quote, files: files.map(attached) }
+    // Its own earlier draft, as it left it, the assistant may replace; never what the user wrote.
+    if (!replaceable(drafts[jid]) || busy.has(jid)) return answerDesk(id, 'in_use')
+    drafts[jid] = placed({ text, quote, files: files.map(attached) })
     await answerDesk(id, 'yes')
     if (!document.hasFocus()) await openJid(jid)
   }

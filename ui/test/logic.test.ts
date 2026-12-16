@@ -5,6 +5,7 @@ import type { Chat } from '../src/lib/api.ts'
 import { oldChats, silentGroups } from '../src/lib/cleanup.ts'
 import { searchEmojis, type Group } from '../src/lib/emojis.ts'
 import { excerpt } from '../src/lib/excerpt.ts'
+import { draftPreview, placed, replaceable } from '../src/lib/drafts.ts'
 import { mergeNewest } from '../src/lib/merge.ts'
 import { isOnlyEmoji, parse } from '../src/lib/text.ts'
 import { dayLabel, listTime } from '../src/lib/time.ts'
@@ -125,4 +126,27 @@ test('a hostile message does not freeze the window', () => {
   const ms = performance.now() - start
   assert.ok(ms < 1000, `${ms} ms`)
   assert.equal(parse('https://a.it/w_(b)).')[0].href, 'https://a.it/w_(b)')
+})
+
+const box = (text: string, files: string[] = []) => ({ text, quote: null, files: files.map((path) => ({ path, name: path.split('\\').pop()! })) })
+
+test('the chat list shows what a draft says', () => {
+  assert.equal(draftPreview(box('  ciao a tutti\nsecond line ')), 'ciao a tutti second line')
+  assert.equal(draftPreview(box('', ['C:\\a\\photo.jpg'])), '📎 photo.jpg')
+  assert.equal(draftPreview(box('see this', ['C:\\a\\photo.jpg'])), 'see this')
+  assert.equal(draftPreview(box('   ')), null)
+  assert.equal(draftPreview(undefined), null)
+})
+
+test('the assistant replaces only a draft of its own that the user left as it was', () => {
+  assert.ok(replaceable(undefined))
+  assert.ok(replaceable(box('')))
+  assert.ok(!replaceable(box('typed by the user')))
+  const mine = placed(box('from claude'))
+  assert.ok(replaceable(mine))
+  mine.text += ' and the user added this'
+  assert.ok(!replaceable(mine))
+  const withFile = placed(box('from claude', ['C:\\a\\x.pdf']))
+  withFile.files.pop()
+  assert.ok(!replaceable(withFile))
 })

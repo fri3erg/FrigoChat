@@ -15,6 +15,8 @@
     files: Attachment[]
     /** People tagged in the text: `@` and the name shown, to `@` and what WhatsApp knows them by. */
     tags?: Record<string, string>
+    /** What the assistant put here, while the user leaves it as it is. */
+    placed?: string
   }
   /** Chats whose message is being sent. */
   export const busy = new SvelteSet<Jid>()
