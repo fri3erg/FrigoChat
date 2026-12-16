@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte'
   import { checkNow, listTodos, onTodosChanged, setTodoDue, setTodoState, type Todo, type Todos } from './api'
-  import { dueDate, dueKind } from './due'
+  import { dueDate, dueIn, dueKind } from './due'
   import { attempt, session } from './session.svelte'
 
   const CATEGORIES = [
@@ -123,12 +123,12 @@
             <li class={todo.state}>
               <div class="main">
                 <span class="what">{todo.text}</span>
-                <span class="status">{STATUS[todo.state]}</span>
+                {#if todo.state !== 'open'}<span class="status">{STATUS[todo.state]}</span>{/if}
               </div>
               <div class="meta">
                 {#if todo.due}
                   {@const kind = closed ? 'later' : dueKind(todo.due, now)}
-                  <span class="chip {kind}">{kind === 'overdue' ? 'Overdue' : 'Due'} {dueText(todo.due)}</span>
+                  <span class="chip {kind}">{kind === 'overdue' ? 'Overdue' : 'Due'} {dueText(todo.due)}{#if !closed}<span class="left">{` (${dueIn(todo.due, now)})`}</span>{/if}</span>
                 {/if}
                 <span>Added {at(todo.created)}</span>
                 {#if todo.state === 'done'}<span>Done {at(todo.changed)}</span>{/if}

@@ -5,7 +5,7 @@ import type { Chat } from '../src/lib/api.ts'
 import { oldChats, silentGroups } from '../src/lib/cleanup.ts'
 import { searchEmojis, type Group } from '../src/lib/emojis.ts'
 import { excerpt } from '../src/lib/excerpt.ts'
-import { dueKind } from '../src/lib/due.ts'
+import { dueIn, dueKind } from '../src/lib/due.ts'
 import { canEdit } from '../src/lib/edit.ts'
 import { hideSecrets } from '../src/lib/secrets.ts'
 import { draftPreview, placed, replaceable } from '../src/lib/drafts.ts'
@@ -240,4 +240,14 @@ test('keys and passwords are hidden, the words around them are not', () => {
 
 test('a hidden key is a piece of its own, so it can be shown on a click', () => {
   assert.deepEqual(parse('pw: abc *bold*'), [{ text: 'pw: ' }, { text: 'abc', secret: true }, { text: ' ' }, { text: 'bold', bold: true }])
+})
+
+test('how far a deadline is, in the largest whole unit', () => {
+  const now = new Date(2026, 11, 16, 10, 0).getTime()
+  assert.equal(dueIn('2026-12-16T10:40', now), 'in 40m')
+  assert.equal(dueIn('2026-12-16T16:30', now), 'in 6h')
+  assert.equal(dueIn('2026-12-18T12:00', now), 'in 2d')
+  assert.equal(dueIn('2026-12-16T07:00', now), '3h ago')
+  assert.equal(dueIn('2026-12-16T09:59', now), '1m ago')
+  assert.equal(dueIn('2026-12-16T10:00', now), 'now')
 })
