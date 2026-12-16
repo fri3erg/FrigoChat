@@ -232,6 +232,7 @@ mod tests {
     ) -> Todo {
         Todo {
             id,
+            uid: format!("{id:016x}"),
             text: text.into(),
             category: category.into(),
             due: due.map(Into::into),

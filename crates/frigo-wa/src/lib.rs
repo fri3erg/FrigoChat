@@ -679,6 +679,12 @@ impl WaClient for WhatsAppRust {
         Ok(self.client()?.groups().leave(raw).await?)
     }
 
+    async fn create_group(&self, subject: &str) -> Result<Jid> {
+        let options = whatsapp_rust::GroupCreateOptions::new(subject);
+        let created = self.client()?.groups().create_group(options).await?;
+        Ok(Jid(created.metadata.id.to_string()))
+    }
+
     async fn logout(&self) -> Result<()> {
         let client = self.client()?;
         self.shared.logging_out.store(true, Ordering::SeqCst);

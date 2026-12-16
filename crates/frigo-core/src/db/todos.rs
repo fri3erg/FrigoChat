@@ -2,7 +2,7 @@
 
 use anyhow::{Result, bail};
 use rusqlite::{Connection, OptionalExtension, Row};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::model::Jid;
 
@@ -39,6 +39,8 @@ impl State {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Todo {
     pub id: i64,
+    /// The id the user's PCs share.
+    pub uid: String,
     pub text: String,
     pub category: String,
     pub due: Option<String>,
@@ -60,7 +62,7 @@ pub struct NewTodo<'a> {
     pub source_id: &'a str,
 }
 
-const COLUMNS: &str = "id, text, category, due, state, evidence, created, changed, reminded";
+const COLUMNS: &str = "id, text, category, due, state, evidence, created, changed, reminded, uid";
 /// Soonest due first, a day without a time at the end of that day; then those without one, oldest first.
 const BY_DUE: &str =
     "due IS NULL, CASE WHEN length(due) = 10 THEN due || 'T23:59' ELSE due END, created, id";
@@ -79,6 +81,7 @@ fn todo(r: &Row) -> rusqlite::Result<Todo> {
         created: r.get(6)?,
         changed: r.get(7)?,
         reminded: r.get(8)?,
+        uid: r.get(9)?,
     })
 }
 
@@ -86,8 +89,9 @@ fn todo(r: &Row) -> rusqlite::Result<Todo> {
 pub fn add(conn: &Connection, new: &NewTodo, now: i64) -> Result<Option<i64>> {
     let added = conn
         .prepare_cached(
-            "INSERT INTO todos (text, category, due, state, source_chat, source_id, created, changed)
-             VALUES (?1, ?2, ?3, 'open', ?4, ?5, ?6, ?6) ON CONFLICT (source_id, text) DO NOTHING",
+            "INSERT INTO todos (text, category, due, state, source_chat, source_id, created, changed, uid)
+             VALUES (?1, ?2, ?3, 'open', ?4, ?5, ?6, ?6, lower(hex(randomblob(8))))
+             ON CONFLICT (source_id, text) DO NOTHING",
         )?
         .execute((new.text, new.category, new.due, &new.source_chat.0, new.source_id, now))?;
     Ok((added == 1).then(|| conn.last_insert_rowid()))
@@ -160,6 +164,84 @@ pub fn get(conn: &Connection, id: i64) -> Result<Option<Todo>> {
             todo,
         )
         .optional()?)
+}
+
+/// A to-do as the user's PCs tell each other about it: all of it, so the newer one can win.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Record {
+    pub uid: String,
+    pub text: String,
+    pub category: String,
+    pub due: Option<String>,
+    pub state: String,
+    pub evidence: Option<String>,
+    pub source_chat: String,
+    pub source_id: String,
+    pub created: i64,
+    pub changed: i64,
+}
+
+const RECORD: &str =
+    "uid, text, category, due, state, evidence, source_chat, source_id, created, changed";
+
+fn record(r: &Row) -> rusqlite::Result<Record> {
+    Ok(Record {
+        uid: r.get(0)?,
+        text: r.get(1)?,
+        category: r.get(2)?,
+        due: r.get(3)?,
+        state: r.get(4)?,
+        evidence: r.get(5)?,
+        source_chat: r.get(6)?,
+        source_id: r.get(7)?,
+        created: r.get(8)?,
+        changed: r.get(9)?,
+    })
+}
+
+/// The to-dos changed here since they were last posted to the other PC, oldest change first.
+pub fn unposted(conn: &Connection) -> Result<Vec<Record>> {
+    Ok(conn
+        .prepare_cached(&format!(
+            "SELECT {RECORD} FROM todos WHERE posted IS NULL OR changed > posted ORDER BY changed, id"
+        ))?
+        .query_map([], record)?
+        .collect::<rusqlite::Result<_>>()?)
+}
+
+/// Notes that the to-do was posted as it was at `changed`.
+pub fn mark_posted(conn: &Connection, uid: &str, changed: i64) -> Result<()> {
+    conn.execute(
+        "UPDATE todos SET posted = max(coalesce(posted, ?2), ?2) WHERE uid = ?1",
+        (uid, changed),
+    )?;
+    Ok(())
+}
+
+/// Takes a to-do from the other PC when it is new here or changed later. Returns whether it did.
+pub fn merge(conn: &Connection, r: &Record) -> Result<bool> {
+    State::parse(&r.state)?;
+    let changed = conn
+        .prepare_cached(
+            "INSERT INTO todos (uid, text, category, due, state, evidence, source_chat, source_id, created, changed, posted)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10)
+             ON CONFLICT (uid) DO UPDATE SET text = excluded.text, category = excluded.category,
+                 due = excluded.due, state = excluded.state, evidence = excluded.evidence,
+                 changed = excluded.changed, posted = excluded.changed
+             WHERE excluded.changed > todos.changed
+             ON CONFLICT DO NOTHING",
+        )?
+        .execute((
+            &r.uid, &r.text, &r.category, &r.due, &r.state, &r.evidence, &r.source_chat, &r.source_id,
+            r.created, r.changed,
+        ))?;
+    Ok(changed > 0)
+}
+
+/// Every to-do waits to be posted again: the other PC asked for all of them.
+pub fn repost_all(conn: &Connection) -> Result<()> {
+    conn.execute("UPDATE todos SET posted = NULL", [])?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -294,5 +376,71 @@ mod tests {
             (State::ProbablyDone, Some("said so"))
         );
         assert_eq!(listed(&conn).unwrap().len(), 1);
+    }
+    fn record(uid: &str, text: &str, state: &str, changed: i64) -> Record {
+        Record {
+            uid: uid.into(),
+            text: text.into(),
+            category: "everyday".into(),
+            due: None,
+            state: state.into(),
+            evidence: None,
+            source_chat: "me@s.whatsapp.net".into(),
+            source_id: format!("src-{uid}"),
+            created: 5,
+            changed,
+        }
+    }
+
+    #[test]
+    fn a_new_to_do_gets_a_shared_id_and_waits_to_be_posted() {
+        let (_d, conn) = db();
+        let me = Jid("me@s.whatsapp.net".into());
+        let a = add(&conn, &new(&me, "a", None, "m1"), 10).unwrap().unwrap();
+        let uid = get(&conn, a).unwrap().unwrap().uid;
+        assert!(
+            uid.len() == 16 && uid.chars().all(|c| c.is_ascii_hexdigit()),
+            "{uid}"
+        );
+        let due: Vec<_> = unposted(&conn)
+            .unwrap()
+            .into_iter()
+            .map(|r| r.uid)
+            .collect();
+        assert_eq!(due, [uid.clone()]);
+        mark_posted(&conn, &uid, 10).unwrap();
+        assert!(unposted(&conn).unwrap().is_empty());
+        set_state(&conn, a, State::Done, None, 11).unwrap();
+        assert_eq!(unposted(&conn).unwrap()[0].state, "done");
+    }
+
+    #[test]
+    fn a_record_from_the_other_pc_is_taken_when_newer() {
+        let (_d, conn) = db();
+        assert!(merge(&conn, &record("aa", "milk", "open", 10)).unwrap());
+        let listed = listed(&conn).unwrap();
+        assert_eq!(
+            (listed[0].text.as_str(), listed[0].uid.as_str()),
+            ("milk", "aa")
+        );
+        // What came from there isn't posted back.
+        assert!(unposted(&conn).unwrap().is_empty());
+        assert!(!merge(&conn, &record("aa", "milk", "done", 9)).unwrap());
+        assert!(!merge(&conn, &record("aa", "milk", "open", 10)).unwrap());
+        assert!(merge(&conn, &record("aa", "oat milk", "done", 12)).unwrap());
+        let t = get(&conn, listed[0].id).unwrap().unwrap();
+        assert_eq!(
+            (t.text.as_str(), t.state, t.changed),
+            ("oat milk", State::Done, 12)
+        );
+        assert!(merge(&conn, &record("bb", "x", "nonsense", 1)).is_err());
+    }
+
+    #[test]
+    fn everything_can_be_posted_again() {
+        let (_d, conn) = db();
+        merge(&conn, &record("aa", "milk", "open", 10)).unwrap();
+        repost_all(&conn).unwrap();
+        assert_eq!(unposted(&conn).unwrap().len(), 1);
     }
 }

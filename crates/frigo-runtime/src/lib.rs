@@ -256,6 +256,8 @@ impl Runtime {
 
     pub fn chats(&self) -> Result<Vec<Chat>> {
         let mut chats = chats::list(&lock(&self.reader))?;
+        let hidden = self.hidden()?;
+        chats.retain(|c| Some(&c.jid) != hidden.as_ref());
         let own = self.own_address();
         if let Some(chat) = chats.iter_mut().find(|c| Some(&c.jid) == own.as_ref()) {
             chat.name = OWN_CHAT.into();
@@ -319,15 +321,26 @@ impl Runtime {
 
     /// Messages with these words in one chat or in all, newest first.
     pub fn search(&self, query: &str, chat: Option<&Jid>, limit: u32) -> Result<Vec<MessageView>> {
+        let hidden = self.hidden()?;
         let conn = lock(&self.reader);
         search::messages(&conn, query, chat, limit)?
             .into_iter()
+            .filter(|m| Some(&m.chat) != hidden.as_ref())
             .map(|m| views::view(&conn, m))
             .collect()
     }
 
     pub fn unread(&self) -> Result<Vec<chats::Unread>> {
-        chats::all_unread(&lock(&self.reader))
+        let hidden = self.hidden()?;
+        let mut unread = chats::all_unread(&lock(&self.reader))?;
+        unread.retain(|u| Some(&u.chat) != hidden.as_ref());
+        Ok(unread)
+    }
+
+    /// The group the user's PCs share their to-dos in: no chat for the user.
+    fn hidden(&self) -> Result<Option<Jid>> {
+        let stored = kv::get(&lock(&self.reader), frigo_core::todo_sync::GROUP_KEY)?;
+        Ok(stored.and_then(|v| String::from_utf8(v).ok()).map(Jid))
     }
 
     /// `None` closes the open chat.
@@ -927,6 +940,24 @@ impl Runtime {
             chat: chat.clone(),
             until,
         })
+    }
+
+    /// Makes a group with only the user in it.
+    pub async fn create_group(&self, subject: &str) -> Result<Jid> {
+        let group = self.client.create_group(subject).await?;
+        self.apply(WaEvent::ChatUpsert(Chat {
+            jid: group.clone(),
+            name: subject.into(),
+            is_group: true,
+            unread: 0,
+            last_ts: unix_now(),
+            last_preview: String::new(),
+            muted: false,
+            pinned: false,
+            archived: false,
+            left: false,
+        }))?;
+        Ok(group)
     }
 
     pub async fn leave_group(&self, group: &Jid) -> Result<()> {
@@ -1804,6 +1835,53 @@ mod tests {
         assert_eq!(app.message("new").kind, MessageKind::Deleted);
         let recorded = app.fake.sent.lock().unwrap().clone();
         assert_eq!(recorded, [(anna(), "deleted new".to_string())]);
+    }
+
+    #[tokio::test]
+    async fn the_group_for_the_to_dos_is_hidden() {
+        let mut said = msg("1");
+        said.text = Some("buy milk".into());
+        let app = App::new(incoming(vec![said]));
+        app.runtime.session().await;
+        let group = app.runtime.create_group("FrigoChat sync").await.unwrap();
+        app.runtime
+            .apply(WaEvent::Message(Message {
+                chat: group.clone(),
+                text: Some("milk, as JSON".into()),
+                ..msg("g1")
+            }))
+            .unwrap();
+        assert_eq!(
+            app.runtime.chats().unwrap().len(),
+            2,
+            "not hidden before it is the to-dos' group"
+        );
+        app.runtime
+            .with_writer(|conn| kv::put(conn, frigo_core::todo_sync::GROUP_KEY, group.0.as_bytes()))
+            .unwrap();
+        let chats: Vec<_> = app
+            .runtime
+            .chats()
+            .unwrap()
+            .into_iter()
+            .map(|c| c.jid)
+            .collect();
+        assert_eq!(chats, [anna()]);
+        let found: Vec<_> = app
+            .runtime
+            .search("milk", None, 10)
+            .unwrap()
+            .into_iter()
+            .map(|m| m.message.id)
+            .collect();
+        assert_eq!(found, ["1"]);
+        assert!(
+            app.runtime
+                .unread()
+                .unwrap()
+                .iter()
+                .all(|u| u.chat != group)
+        );
     }
 
     #[tokio::test]

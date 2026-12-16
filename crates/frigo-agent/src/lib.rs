@@ -17,6 +17,9 @@ mod show;
 #[cfg(test)]
 mod testing;
 mod todo;
+mod todo_sync;
+#[cfg(test)]
+mod todo_sync_tests;
 #[cfg(test)]
 mod todo_tests;
 

@@ -9,6 +9,7 @@ pub mod placeholder;
 pub mod secrets;
 pub mod sync;
 pub mod toast;
+pub mod todo_sync;
 pub mod todos_page;
 pub mod wa;
 

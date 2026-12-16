@@ -204,5 +204,7 @@ pub trait WaClient: Send + Sync {
     /// `until` is in Unix seconds: 0 to hear the chat again, `i64::MAX` for always.
     async fn set_muted(&self, chat: &Jid, until: i64) -> Result<()>;
     async fn leave_group(&self, group: &Jid) -> Result<()>;
+    /// Makes a group with only the user in it, and returns its address.
+    async fn create_group(&self, subject: &str) -> Result<Jid>;
     async fn logout(&self) -> Result<()>;
 }

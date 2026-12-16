@@ -191,6 +191,7 @@ pub fn start(app: &AppHandle, runtime: Arc<Runtime>, outside: Sender<Outside>) {
     });
     app.manage(agent.clone());
     schedule(app.clone(), agent.clone());
+    share_todos(app.clone(), agent.clone());
     serve_requests(agent.clone());
     tauri::async_runtime::spawn(async move {
         let served = async { pipe::serve(agent, &pipe::name()?).await };
@@ -227,6 +228,33 @@ fn schedule(app: AppHandle, agent: Arc<Agent>) {
             }
             if let Err(e) = self::check(&app, &agent).await {
                 tracing::warn!("the to-do check failed: {e:#}");
+            }
+        }
+    });
+}
+
+/// Every few seconds, takes the to-dos the other PC changed and posts those changed here.
+fn share_todos(app: AppHandle, agent: Arc<Agent>) {
+    tauri::async_runtime::spawn(async move {
+        let mut every = tokio::time::interval(Duration::from_secs(5));
+        // While WhatsApp is away the same failure comes every time: it is logged once.
+        let mut failing = String::new();
+        loop {
+            every.tick().await;
+            match agent.sync_todos().await {
+                Ok(changed) => {
+                    failing.clear();
+                    if changed {
+                        let _ = app.emit(TODOS_EVENT, ());
+                    }
+                }
+                Err(e) => {
+                    let now = format!("{e:#}");
+                    if now != failing {
+                        tracing::warn!("sharing the to-dos failed: {now}");
+                        failing = now;
+                    }
+                }
             }
         }
     });

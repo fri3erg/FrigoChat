@@ -204,6 +204,13 @@ impl WaClient for FakeWaClient {
         Ok(())
     }
 
+    async fn create_group(&self, subject: &str) -> Result<Jid> {
+        let group = Jid("100@g.us".into());
+        self.record(&group, format!("created group {subject}"))
+            .await?;
+        Ok(group)
+    }
+
     async fn logout(&self) -> Result<()> {
         Ok(())
     }
