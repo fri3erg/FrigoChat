@@ -1152,6 +1152,20 @@ fn clean(name: &str) -> String {
     safe[safe.len().saturating_sub(80)..].iter().collect()
 }
 
+/// Makes the media folder and returns the folders the window may show files from: the folder, and also where
+/// it really is when that differs. Windows can keep AppData elsewhere, for example when FrigoChat is started by
+/// a packaged (Store) app, and the window checks the real path. The window's list of allowed folders is made
+/// at start, before the folder exists, so on a first start it would hold only the redirected path.
+pub fn media_folders(media: &Path) -> Result<Vec<PathBuf>> {
+    std::fs::create_dir_all(media).with_context(|| format!("could not make {}", media.display()))?;
+    let mut folders = vec![media.to_path_buf()];
+    let real = media.canonicalize()?;
+    if real != media {
+        folders.push(real);
+    }
+    Ok(folders)
+}
+
 async fn create_parent(path: &Path) -> Result<()> {
     if let Some(parent) = path.parent() {
         tokio::fs::create_dir_all(parent).await?;
@@ -1185,6 +1199,20 @@ mod tests {
     use super::*;
 
     const ANNA: &str = "391@s.whatsapp.net";
+
+    #[test]
+    fn media_folders_include_where_the_folder_really_is() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir(root.path().join("elsewhere")).unwrap();
+        // A way to the folder that is not its real path, as when Windows redirects AppData.
+        let media = root.path().join("elsewhere").join("..").join("media");
+
+        let folders = media_folders(&media).unwrap();
+
+        assert!(media.is_dir());
+        assert_eq!(folders[0], media);
+        assert!(folders.contains(&media.canonicalize().unwrap()));
+    }
 
     struct App {
         runtime: Arc<Runtime>,
