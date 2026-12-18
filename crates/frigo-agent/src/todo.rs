@@ -117,8 +117,11 @@ fn offered(m: &Message) -> bool {
     theirs && !(request || unmarked(text).is_some() || unseen)
 }
 
+/// One line, short, without keys and passwords.
 fn cut(text: &str) -> String {
-    let flat = text.replace("\r\n", "\n").replace('\n', " ⏎ ");
+    let flat = frigo_core::secrets::hide(text)
+        .replace("\r\n", "\n")
+        .replace('\n', " ⏎ ");
     match flat.char_indices().nth(MOST_CHARS) {
         Some((at, _)) => format!("{}…", &flat[..at]),
         None => flat,
@@ -259,7 +262,12 @@ impl Agent {
         if open.is_empty() {
             return Ok("No open to-dos.".into());
         }
-        let short = |text: &str| text.chars().take(MOST_CHARS).collect::<String>();
+        let short = |text: &str| {
+            frigo_core::secrets::hide(text)
+                .chars()
+                .take(MOST_CHARS)
+                .collect::<String>()
+        };
         let listed: Vec<serde_json::Value> = open
             .iter()
             .map(|t| {

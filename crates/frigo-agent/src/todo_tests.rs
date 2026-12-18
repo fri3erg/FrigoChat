@@ -85,6 +85,32 @@ fn inbox_shows_new_own_chat_messages_and_open_todos() {
 }
 
 #[test]
+fn keys_and_passwords_never_reach_the_check() {
+    let key = "123456789:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw0";
+    let app = TestApp::new(vec![mine("1", &format!("new bot {key}"), 120)]);
+    on(&app);
+    let message = line_ref(&app.agent.inbox().unwrap(), "new bot");
+    let text = format!("save the bot token {key}");
+    let me = frigo_core::model::Jid(ME.into());
+    let new = todos::NewTodo {
+        text: &text,
+        category: "everyday",
+        due: None,
+        source_chat: &me,
+        source_id: "1",
+    };
+    todos::add(&app.conn(), &new, unix_now()).unwrap();
+    let said = [
+        app.agent.inbox().unwrap(),
+        app.agent.context(&message, 5, 5).unwrap(),
+        app.agent.open_todos().unwrap(),
+    ];
+    for said in said {
+        assert!(!said.contains("AAHdq"), "{said}");
+    }
+}
+
+#[test]
 fn requests_and_answers_are_left_out() {
     let app = TestApp::new(vec![mine("1", "@Claude do x", 120), mine("2", "🔶 ok", 60)]);
     on(&app);

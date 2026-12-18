@@ -486,6 +486,30 @@ async fn the_input_has_the_request_and_its_context() {
 }
 
 #[tokio::test]
+async fn keys_and_passwords_never_reach_claude_with_a_request() {
+    let app = TestApp::new(vec![phone("1", "wifi password: Lupo.Mannaro", 600)]);
+    on(&app);
+    store(
+        &app,
+        Message {
+            quoted_id: Some("1".into()),
+            ..phone(
+                "2",
+                "@claude the bot is 123456789:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw0",
+                5,
+            )
+        },
+    );
+    let found = app.agent.next_request().unwrap().unwrap();
+    let input = app.agent.request_input(&found);
+    assert!(
+        !input.contains("AAHdq") && !input.contains("Mannaro"),
+        "{input}"
+    );
+    assert!(input.contains("@claude the bot is ••••••"), "{input}");
+}
+
+#[tokio::test]
 async fn a_missing_claude_is_said_in_the_own_chat() {
     let app = TestApp::new(vec![phone("0", "a note", 3600)]);
     on(&app);

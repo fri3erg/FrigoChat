@@ -3,6 +3,7 @@
 use chrono::{DateTime, Datelike, Local};
 use frigo_core::db::views::MessageView;
 use frigo_core::model::{Ack, Chat, MessageKind};
+use frigo_core::secrets::hide;
 use unicode_normalization::UnicodeNormalization;
 use unicode_normalization::char::is_combining_mark;
 
@@ -68,8 +69,9 @@ pub fn message(refs: &Refs, view: &MessageView) -> String {
         who(m.from_me, &view.sender_name)
     );
     if let Some(quoted) = &view.quoted {
-        let mut text: String = quoted.display.chars().take(QUOTED_CHARS).collect();
-        if text.len() < quoted.display.len() {
+        let whole = hide(&quoted.display);
+        let mut text: String = whole.chars().take(QUOTED_CHARS).collect();
+        if text.len() < whole.len() {
             text.push('…');
         }
         line += &format!(" (re: \"{}\")", one_line(&text));
@@ -112,8 +114,9 @@ pub fn name(name: &str) -> String {
     letters.take(NAME_CHARS).collect()
 }
 
-/// Keeps a message on its line, so that its text can't look like another message.
+/// Keeps a message on its line, so that its text can't look like another message. Keys and passwords are hidden.
 fn one_line(text: &str) -> String {
+    let text = hide(text);
     let lines: Vec<&str> = text
         .split([
             '\n', '\r', '\u{2028}', '\u{2029}', '\u{85}', '\u{b}', '\u{c}',

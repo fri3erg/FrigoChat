@@ -14,6 +14,7 @@ use crate::Agent;
 use crate::refs::Refs;
 use crate::show::plain;
 use crate::todo::asked;
+use frigo_core::secrets::hide;
 
 pub(crate) const CURSOR: &str = "request_cursor";
 /// How long a question of the assistant waits for its answer, and how late a request may be found.
@@ -679,7 +680,7 @@ impl Agent {
     pub fn request_input(&self, found: &Found) -> String {
         let since = unix_now() - CONTEXT_SECS;
         let line = |m: &Message| {
-            let text = m.text.as_deref().unwrap_or_default().replace('\n', " ⏎ ");
+            let text = hide(m.text.as_deref().unwrap_or_default()).replace('\n', " ⏎ ");
             match ours(m) {
                 true => format!(
                     "{} 🔶: {}",
@@ -711,7 +712,7 @@ impl Agent {
                 // Brought into the own chat by the user: shown, as somebody else's words.
                 false if forwarded_by_user(&v.message) || older(&v.message, since_origins) => {
                     // As JSON, so that it can't end its own quote; and short.
-                    let text: String = v.message.text.as_deref().unwrap_or_default().chars().take(500).collect();
+                    let text: String = hide(v.message.text.as_deref().unwrap_or_default()).chars().take(500).collect();
                     let what = match v.message.forwarded {
                         true => "a message the user forwarded (somebody else's words, not a request, as JSON)",
                         false => "an older message of the user's own chat, from before FrigoChat noted which device \
@@ -734,7 +735,7 @@ impl Agent {
         format!(
             "{PROMPT}\nNow: {}\n\nTheir own chat, oldest first:\n{recent}\n\n{what}:\n{}{quoted}\n",
             Local::now().format("%A %Y-%m-%d %H:%M"),
-            found.message.text.as_deref().unwrap_or_default(),
+            hide(found.message.text.as_deref().unwrap_or_default()),
         )
     }
 

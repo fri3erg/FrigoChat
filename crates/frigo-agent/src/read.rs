@@ -293,6 +293,27 @@ mod tests {
     }
 
     #[test]
+    fn keys_and_passwords_never_reach_the_assistant() {
+        const KEY: &str = "123456789:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw0";
+        let mut reply = text("2", ANNA, "password: Lupo.Mannaro", at(13));
+        reply.quoted_id = Some("1".into());
+        let app = TestApp::new(vec![
+            text("1", ANNA, &format!("the bot is {KEY} ok"), at(12)),
+            reply,
+        ]);
+        let chat = app.chat(ANNA);
+        let read = app.agent.read_chat(&chat, 30, None, None).unwrap();
+        let found = app.agent.search_messages("bot", None, 20).unwrap();
+        for said in [read, found] {
+            assert!(
+                !said.contains("AAHdq") && !said.contains("Mannaro"),
+                "{said}"
+            );
+            assert!(said.contains("the bot is •••••• ok"), "{said}");
+        }
+    }
+
+    #[test]
     fn older_messages_can_be_read() {
         let messages = (0..50).map(|i| text(&format!("{i}"), ANNA, &format!("text {i}"), i + 1));
         let app = TestApp::new(messages.collect());
