@@ -139,6 +139,11 @@ fn start(app: &mut tauri::App) -> Result<()> {
     // Images pasted last time; the ones sent were copied.
     let _ = std::fs::remove_dir_all(commands::pasted_dir());
     let db = dir.join("frigochat.db");
+    for folder in frigo_runtime::media_folders(&dir.join("media"))? {
+        app.asset_protocol_scope()
+            .allow_directory(&folder, true)
+            .context("could not let the window show media")?;
+    }
     let outside = desktop::start(app.handle(), &dir)?;
     let for_agent = outside.clone();
     let handle = app.handle().clone();
