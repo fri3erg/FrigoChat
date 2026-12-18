@@ -1,6 +1,22 @@
+<script lang="ts" module>
+  import { downloadMedia as fetchAgain } from './api'
+  import { session as connection } from './session.svelte'
+
+  /** Messages whose file was fetched again since the app started. */
+  const fetched = new Set<string>()
+  /** The file is gone from this PC: fetched again, once. Kept here, as the message may be off screen by then. */
+  function gone(chat: string, id: string) {
+    const key = `${chat} ${id}`
+    if (fetched.has(key) || !connection.connected) return
+    fetched.add(key)
+    fetchAgain(chat, id).catch(() => {})
+  }
+</script>
+
 <script lang="ts">
   import { convertFileSrc } from '@tauri-apps/api/core'
   import { downloadMedia, type MessageView } from './api'
+  import { heard, player } from './player.svelte'
   import { attempt, session } from './session.svelte'
 
   let { message }: { message: MessageView } = $props()
@@ -12,21 +28,22 @@
   /** What WhatsApp says, until the file itself is known. */
   const stated = $derived(message.kind.type === 'voice_note' ? message.kind.secs : 0)
 
-  let audio = $state<HTMLAudioElement>()
-  let paused = $state(true)
-  let at = $state(0)
-  let length = $state(0)
+  /** The shared player plays it, so it goes on when the message is scrolled away. */
+  const key = $derived(`${message.chat} ${message.id}`)
+  const now = $derived(heard(key))
+  const paused = $derived(now.paused)
+  const at = $derived(now.at)
   /** Play as soon as the download is done. */
   let wanted = $state(false)
 
-  const total = $derived(length && isFinite(length) ? length : stated)
+  const total = $derived(now.length || stated)
   const size = (bytes: number) => (bytes < 1e6 ? `${Math.max(1, Math.round(bytes / 1e3))} KB` : `${(bytes / 1e6).toFixed(1)} MB`)
   const clock = (secs: number) => `${Math.floor(secs / 60)}:${String(Math.floor(secs % 60)).padStart(2, '0')}`
 
   $effect(() => {
-    if (wanted && src && audio) {
+    if (wanted && src) {
       wanted = false
-      audio.play().catch(() => {})
+      play(src)
     }
   })
 
@@ -38,21 +55,16 @@
       if (got === undefined) wanted = false
       return
     }
-    if (audio?.paused) audio.play().catch(() => {})
-    else audio?.pause()
+    play(src)
+  }
+
+  function play(src: string) {
+    const { chat, id } = message
+    player.toggle(key, src, () => gone(chat, id))
   }
 
   function seek(e: Event) {
-    if (audio && total) audio.currentTime = +(e.currentTarget as HTMLInputElement).value
-  }
-
-  let fetchedAgain = false
-  /** The file is gone from this PC: fetched again, once. */
-  function gone() {
-    paused = true
-    if (fetchedAgain || !session.connected) return
-    fetchedAgain = true
-    downloadMedia(message.chat, message.id).catch(() => {})
+    if (src && total) player.seek(key, src, +(e.currentTarget as HTMLInputElement).value)
   }
 </script>
 
@@ -86,22 +98,6 @@
     oninput={seek}
   />
   <span class="time">{!total && !src ? size(media.size) : clock(paused && !at ? total : paused ? at : total - at)}</span>
-  {#if src}
-    <audio
-      bind:this={audio}
-      {src}
-      preload="metadata"
-      onplay={() => (paused = false)}
-      onpause={() => (paused = true)}
-      onended={() => {
-        paused = true
-        at = 0
-      }}
-      ontimeupdate={() => (at = audio?.currentTime ?? 0)}
-      onloadedmetadata={() => (length = audio?.duration ?? 0)}
-      onerror={gone}
-    ></audio>
-  {/if}
 </div>
 
 <style>

@@ -10,6 +10,7 @@ import { canEdit } from '../src/lib/edit.ts'
 import { hideSecrets } from '../src/lib/secrets.ts'
 import { draftPreview, placed, replaceable } from '../src/lib/drafts.ts'
 import { mergeNewest } from '../src/lib/merge.ts'
+import { Playing, type Sound } from '../src/lib/playing.ts'
 import { isOnlyEmoji, marks, parse } from '../src/lib/text.ts'
 import { firstUnread, newSince } from '../src/lib/unread.ts'
 import { dayLabel, listTime } from '../src/lib/time.ts'
@@ -250,4 +251,70 @@ test('how far a deadline is, in the largest whole unit', () => {
   assert.equal(dueIn('2026-12-16T07:00', now), '3h ago')
   assert.equal(dueIn('2026-12-16T09:59', now), '1m ago')
   assert.equal(dueIn('2026-12-16T10:00', now), 'now')
+})
+
+/** Stands in for the window's audio element. */
+class FakeSound implements Sound {
+  src = ''
+  currentTime = 0
+  duration = 0
+  paused = true
+  heard = new Map<string, () => void>()
+  addEventListener(type: string, fn: () => void) {
+    this.heard.set(type, fn)
+  }
+  fire(type: string) {
+    this.heard.get(type)?.()
+  }
+  async play() {
+    this.paused = false
+    this.fire('play')
+  }
+  pause() {
+    this.paused = true
+    this.fire('pause')
+  }
+}
+
+test('one sound plays at a time, and it keeps playing whatever is on screen', () => {
+  const sound = new FakeSound()
+  const player = new Playing(sound)
+  player.toggle('a', 'file-a')
+  assert.equal(sound.src, 'file-a')
+  assert.deepEqual(player.state('a'), { paused: false, at: 0, length: 0 })
+  assert.deepEqual(player.state('b'), { paused: true, at: 0, length: 0 })
+
+  sound.currentTime = 4
+  sound.duration = 10
+  assert.deepEqual(player.state('a'), { paused: false, at: 4, length: 10 })
+
+  player.toggle('b', 'file-b')
+  assert.equal(sound.src, 'file-b')
+  assert.deepEqual(player.state('a'), { paused: true, at: 0, length: 0 })
+  assert.equal(player.state('b').paused, false)
+
+  player.toggle('b', 'file-b')
+  assert.equal(sound.paused, true)
+  sound.fire('ended')
+  assert.equal(sound.currentTime, 0)
+})
+
+test('moving along a sound that is not playing picks it, paused there', () => {
+  const sound = new FakeSound()
+  const player = new Playing(sound)
+  player.toggle('a', 'file-a')
+  player.seek('b', 'file-b', 3)
+  assert.equal(sound.src, 'file-b')
+  assert.equal(sound.paused, true)
+  assert.equal(player.state('b').at, 3)
+})
+
+test('a sound whose file is gone is reported once, for that message', () => {
+  const sound = new FakeSound()
+  const player = new Playing(sound)
+  const gone: string[] = []
+  player.toggle('a', 'file-a', () => gone.push('a'))
+  sound.fire('error')
+  assert.deepEqual(gone, ['a'])
+  assert.equal(player.state('a').paused, true)
 })
