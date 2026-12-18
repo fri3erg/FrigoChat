@@ -1157,7 +1157,8 @@ fn clean(name: &str) -> String {
 /// a packaged (Store) app, and the window checks the real path. The window's list of allowed folders is made
 /// at start, before the folder exists, so on a first start it would hold only the redirected path.
 pub fn media_folders(media: &Path) -> Result<Vec<PathBuf>> {
-    std::fs::create_dir_all(media).with_context(|| format!("could not make {}", media.display()))?;
+    std::fs::create_dir_all(media)
+        .with_context(|| format!("could not make {}", media.display()))?;
     let mut folders = vec![media.to_path_buf()];
     let real = media.canonicalize()?;
     if real != media {

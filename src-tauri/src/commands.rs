@@ -436,6 +436,17 @@ pub async fn set_assistant(
     }))
 }
 
+/// The linked devices that may ask the assistant in the own chat, trusted from the phone.
+#[tauri::command]
+pub async fn trusted_devices(agent: State<'_, Arc<Agent>>) -> Answer<Vec<frigo_agent::trust::Trusted>> {
+    answer(agent.trusted_devices())
+}
+
+#[tauri::command]
+pub async fn forget_device(agent: State<'_, Arc<Agent>>, device: u16) -> Answer<()> {
+    answer(agent.forget_device(device))
+}
+
 /// Tells one of the Claude programs about the tools.
 #[tauri::command]
 pub async fn add_to_claude(target: Target) -> Answer<()> {

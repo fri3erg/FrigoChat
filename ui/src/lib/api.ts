@@ -160,6 +160,15 @@ export interface Activity {
   result: string
 }
 export const getAssistant = () => invoke<Assistant>('get_assistant')
+/** A linked device that may ask the assistant like the phone, trusted from the phone. */
+export interface TrustedDevice {
+  /** WhatsApp's number for it. */
+  device: number
+  since: number
+  until: number
+}
+export const trustedDevices = () => invoke<TrustedDevice[]>('trusted_devices')
+export const forgetDevice = (device: number) => invoke<void>('forget_device', { device })
 /** Takes a few seconds. */
 export const getLinks = () => invoke<Links>('get_links')
 export const setAssistant = (enabled: boolean, ask: boolean, check: Every, here: boolean) => invoke<void>('set_assistant', { enabled, ask, check, here })

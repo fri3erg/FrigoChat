@@ -102,19 +102,23 @@ pub enum Origin {
     Phone,
     /// This FrigoChat.
     Here,
-    /// Another linked device.
+    /// Another linked device, stored before FrigoChat noted which one: never counts.
     Other,
     /// An assistant, through the tools: never the user's own words.
     Assistant,
+    /// Another linked device, with WhatsApp's number for it (the phone is 0).
+    Device(u16),
 }
 
 impl Origin {
-    pub fn as_str(self) -> &'static str {
+    /// As kept in the database.
+    pub fn stored(self) -> String {
         match self {
-            Origin::Phone => "phone",
-            Origin::Here => "here",
-            Origin::Other => "other",
-            Origin::Assistant => "assistant",
+            Origin::Phone => "phone".into(),
+            Origin::Here => "here".into(),
+            Origin::Other => "other".into(),
+            Origin::Assistant => "assistant".into(),
+            Origin::Device(number) => format!("device:{number}"),
         }
     }
 
@@ -124,7 +128,7 @@ impl Origin {
             "here" => Some(Origin::Here),
             "other" => Some(Origin::Other),
             "assistant" => Some(Origin::Assistant),
-            _ => None,
+            _ => s.strip_prefix("device:")?.parse().ok().map(Origin::Device),
         }
     }
 }
@@ -156,3 +160,23 @@ pub struct Message {
 
 /// `type_name` of a message that could not be decrypted. The readable one may follow under the same id.
 pub const UNDECRYPTABLE: &str = "undecryptable";
+
+#[cfg(test)]
+mod tests {
+    use super::Origin;
+
+    #[test]
+    fn an_origin_is_stored_and_read_back_with_its_device() {
+        for origin in [
+            Origin::Phone,
+            Origin::Here,
+            Origin::Other,
+            Origin::Assistant,
+            Origin::Device(5),
+        ] {
+            assert_eq!(Origin::parse(&origin.stored()), Some(origin));
+        }
+        assert_eq!(Origin::Device(12).stored(), "device:12");
+        assert_eq!(Origin::parse("device:x"), None);
+    }
+}

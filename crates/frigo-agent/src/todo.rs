@@ -352,7 +352,9 @@ impl Agent {
             Ok((rows, frigo_core::db::assistant::used(conn, own)?, looked))
         })?;
         let (mut shown, mut bound) = (Vec::new(), None);
+        let vouched = self.vouched();
         for (row, message) in rows {
+            let message = vouched.applied(message);
             // Not before requests have looked at it: it may be an answer in a conversation, not a to-do.
             if shown.len() == MOST_MESSAGES || looked.is_some_and(|looked| row > looked) {
                 break;
@@ -426,7 +428,7 @@ impl Agent {
         };
         let replying = (m.quoted_id.as_deref())
             .and_then(|id| self.runtime.message(&m.chat, id).ok().flatten())
-            .map(|v| v.message)
+            .map(|v| self.vouched().applied(v.message))
             .map(|q| match () {
                 _ if crate::request::ours(&q) => format!(" (replying to {MARK}: {})", shown(&q)),
                 _ if crate::request::older(
@@ -472,11 +474,12 @@ impl Agent {
             self.runtime
                 .messages_after(&own, ts - 1, after.min(30) + 1)?,
         );
+        let vouched = self.vouched();
         let lines: Vec<String> = all
-            .iter()
-            .map(|v| &v.message)
-            .filter(|m| offered(m))
-            .map(|m| self.message_line(m))
+            .into_iter()
+            .map(|v| vouched.applied(v.message))
+            .filter(offered)
+            .map(|m| self.message_line(&m))
             .collect();
         self.log_as(
             "check",
@@ -541,11 +544,11 @@ impl Agent {
             &chat == own,
             "source {name:?} is not in the user's own chat"
         );
-        Ok(self
-            .runtime
-            .message(&chat, &id)?
+        let found = self.runtime.message(&chat, &id)?;
+        let message = found
             .with_context(|| format!("source {name:?} is gone"))?
-            .message)
+            .message;
+        Ok(self.vouched().applied(message))
     }
 
     pub fn apply(&self, json: &str) -> Result<String> {

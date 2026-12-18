@@ -233,7 +233,7 @@ impl Converter {
         if info.source.is_from_me {
             message.origin = Some(match info.source.sender.device {
                 0 => Origin::Phone,
-                _ => Origin::Other,
+                number => Origin::Device(number.into()),
             });
         }
         self.mention_by_phone(&mut message);
@@ -801,7 +801,7 @@ mod tests {
         );
         assert_eq!(
             origin("393331112222:5@s.whatsapp.net", true),
-            Some(Origin::Other)
+            Some(Origin::Device(5))
         );
         assert_eq!(origin(PHONE, false), None);
     }

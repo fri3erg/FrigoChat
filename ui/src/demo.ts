@@ -181,6 +181,8 @@ mockIPC(
       case 'claude_running': return true
       case 'stop_claude': return
       case 'check_now': return 'nothing new'
+      case 'trusted_devices': return assistant.here ? [{ device: 5, since: now - 86_400, until: now + 29 * 86_400 }] : []
+      case 'forget_device': return
       case 'get_links': return { code: assistant.code, desktop: assistant.desktop }
       case 'set_assistant': return void Object.assign(assistant, args)
       case 'add_to_claude': {

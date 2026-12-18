@@ -115,6 +115,8 @@ fn main() {
             commands::get_assistant,
             commands::get_links,
             commands::set_assistant,
+            commands::trusted_devices,
+            commands::forget_device,
             commands::add_to_claude,
             commands::get_activity,
             commands::list_stickers,

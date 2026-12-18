@@ -52,8 +52,10 @@ pub(crate) struct Talk {
     pub late: Option<Message>,
     /// When the app asked to confirm what it kept.
     pub kept_since: Option<(i64, i64)>,
-    /// Whether the user was told about a request from another device.
+    /// Whether the user was told about a request from another device, stored before devices were told apart.
     pub warned: bool,
+    /// A request from a device not trusted, waiting for "trust" from the phone.
+    pub untrusted: Option<Held>,
     /// What the user wrote in this conversation: the request and their answers.
     pub said: Vec<String>,
     /// The chats this request wrote to.
@@ -62,6 +64,14 @@ pub(crate) struct Talk {
     pub kept: Vec<Kept>,
     /// How many times this run wrote to the user.
     pub replies: u32,
+}
+
+/// A request from an unknown linked device.
+pub(crate) struct Held {
+    pub device: u16,
+    pub message: Message,
+    /// When the user was asked, and the row of the question: only a later message answers it.
+    pub asked: (i64, i64),
 }
 
 /// Something a request wanted to send, kept until the user confirms.
@@ -151,6 +161,15 @@ pub(crate) fn tagged(text: &str) -> bool {
     text.trim_start()
         .get(..7)
         .is_some_and(|start| start.eq_ignore_ascii_case("@claude"))
+}
+
+fn is_trust(text: &str) -> bool {
+    let answer = text
+        .trim()
+        .trim_end_matches(['.', '!'])
+        .trim()
+        .to_lowercase();
+    matches!(answer.as_str(), "trust" | "fidati")
 }
 
 pub(crate) fn is_yes(text: &str) -> bool {
@@ -266,11 +285,23 @@ impl Agent {
         self.mark(own, &sent.message, "said")
     }
 
-    fn consider(&self, own: &Jid, m: Message, row: i64) -> Result<Option<Found>> {
+    fn consider(&self, own: &Jid, mut m: Message, row: i64) -> Result<Option<Found>> {
         if !m.from_me || asked(&m) {
             return Ok(None);
         }
+        // As it arrived: only the phone or this PC can trust a device, never a device trusted before.
+        let arrived = m.origin;
+        self.vouched().apply(&mut m);
         let text = m.text.clone().unwrap_or_default();
+        if let (Some(Origin::Device(device)), false, true) = (arrived, counted(&m), tagged(&text)) {
+            self.hold(own, m, device, row)?;
+            return Ok(None);
+        }
+        if matches!(arrived, Some(Origin::Phone | Origin::Here)) && is_trust(&text) {
+            if let Some(found) = self.trusted_now(own, &m, row)? {
+                return Ok(Some(found));
+            }
+        }
         if !counted(&m) {
             if tagged(&text)
                 && m.origin == Some(Origin::Other)
@@ -350,6 +381,78 @@ impl Agent {
             }));
         }
         Ok(None)
+    }
+
+    /// Keeps a request from a device not trusted, and asks the phone about it, once at a time.
+    fn hold(&self, own: &Jid, m: Message, device: u16, row: i64) -> Result<()> {
+        let now = unix_now();
+        // Logged first: a failed question must not hide the refusal.
+        self.log_as(
+            "request",
+            "refused",
+            None,
+            format!("from linked device {device}"),
+            "refused",
+        );
+        let open = |held: &Held| now - held.asked.0 <= ANSWER_WITHIN;
+        if self.talk().untrusted.as_ref().is_some_and(open) {
+            return Ok(());
+        }
+        let text = m.text.as_deref().unwrap_or_default();
+        let short: String = hide(text).chars().take(120).collect();
+        self.say(
+            own,
+            &format!(
+                "🔶 This came from a linked device I don't know yet (number {device}): “{short}”. If it was you, \
+                 reply trust from your phone within 15 minutes and I'll do it. If it wasn't you, check Linked \
+                 devices on your phone."
+            ),
+        )?;
+        let asked = self.question_row().max(row);
+        self.talk().untrusted = Some(Held {
+            device,
+            message: m,
+            asked: (now, asked),
+        });
+        Ok(())
+    }
+
+    /// "trust" from the phone, in time: the device asks as the phone from now on, and its request runs.
+    fn trusted_now(&self, own: &Jid, answer: &Message, row: i64) -> Result<Option<Found>> {
+        let now = unix_now();
+        let held = {
+            let mut talk = self.talk();
+            let open = |held: &Held| now - held.asked.0 <= ANSWER_WITHIN && row > held.asked.1;
+            match talk.untrusted.take_if(|held| open(held)) {
+                Some(held) => held,
+                None => return Ok(None),
+            }
+        };
+        self.mark(own, answer, "answer")?;
+        self.trust_device(held.device, now)?;
+        self.log_as(
+            "request",
+            "trust device",
+            None,
+            format!("device {}", held.device),
+            "ok",
+        );
+        self.say(
+            own,
+            "🔶 Done: that device can ask me for 30 days. To stop it sooner: FrigoChat on this PC, ⋮ menu, Assistant.",
+        )?;
+        let mut request = held.message;
+        self.vouched().apply(&mut request);
+        self.mark(own, &request, "request")?;
+        let mut talk = self.talk();
+        talk.late = None;
+        talk.kept_since = None;
+        talk.kept.clear();
+        talk.waiting_since = None;
+        Ok(Some(Found {
+            kind: Kind::New,
+            message: request,
+        }))
     }
 
     /// Gets ready to start Claude for what was found.
@@ -679,6 +782,7 @@ impl Agent {
     /// What Claude gets for a request: the rules, the recent own chat and the request.
     pub fn request_input(&self, found: &Found) -> String {
         let since = unix_now() - CONTEXT_SECS;
+        let vouched = self.vouched();
         let line = |m: &Message| {
             let text = hide(m.text.as_deref().unwrap_or_default()).replace('\n', " ⏎ ");
             match ours(m) {
@@ -694,7 +798,7 @@ impl Agent {
             .and_then(|own| self.runtime.messages(&own, None, 100).ok())
             .unwrap_or_default()
             .into_iter()
-            .map(|v| v.message)
+            .map(|v| vouched.applied(v.message))
             .filter(|m| m.ts >= since && m.id != found.message.id && trusted(m))
             .map(|m| line(&m))
             .collect();
@@ -707,6 +811,10 @@ impl Agent {
         let quoted = (found.message.quoted_id.as_deref())
             .zip(self.runtime.own_address())
             .and_then(|(id, own)| self.runtime.message(&own, id).ok().flatten())
+            .map(|mut v| {
+                v.message = vouched.applied(v.message);
+                v
+            })
             .map(|v| match trusted(&v.message) {
                 true => format!("\nIt replies to: {}", line(&v.message)),
                 // Brought into the own chat by the user: shown, as somebody else's words.

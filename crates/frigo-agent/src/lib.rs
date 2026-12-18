@@ -22,6 +22,7 @@ mod todo_sync;
 mod todo_sync_tests;
 #[cfg(test)]
 mod todo_tests;
+pub mod trust;
 
 use std::path::PathBuf;
 use std::sync::Arc;

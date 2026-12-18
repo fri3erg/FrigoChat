@@ -89,6 +89,89 @@ async fn other_devices_cannot_ask() {
     assert_eq!(warnings, 1, "warned once");
 }
 
+fn device(id: &str, words: &str, ago: i64, number: u16) -> Message {
+    mine(id, words, ago, Some(Origin::Device(number)))
+}
+
+fn trusted(app: &TestApp) -> Vec<u16> {
+    app.agent
+        .trusted_devices()
+        .unwrap()
+        .iter()
+        .map(|d| d.device)
+        .collect()
+}
+
+fn questions(app: &TestApp) -> usize {
+    own_texts(app)
+        .iter()
+        .filter(|t| t.contains("reply trust"))
+        .count()
+}
+
+#[tokio::test]
+async fn a_request_from_an_unknown_device_waits_for_trust_from_the_phone() {
+    let app = TestApp::new(vec![]);
+    on(&app);
+    store(&app, device("1", "@claude what's on today", 10, 5));
+    assert!(app.agent.next_request().unwrap().is_none());
+    assert_eq!(questions(&app), 1, "{:?}", own_texts(&app));
+
+    store(&app, phone("2", "Trust", 5));
+    let found = app.agent.next_request().unwrap().unwrap();
+    assert_eq!((found.kind, found.message.id.as_str()), (Kind::New, "1"));
+    assert_eq!(trusted(&app), [5]);
+
+    store(&app, device("3", "@claude and tomorrow?", 2, 5));
+    let found = app.agent.next_request().unwrap().unwrap();
+    assert_eq!(found.message.id, "3", "it asks like the phone now");
+}
+
+#[tokio::test]
+async fn only_the_phone_or_this_pc_can_trust_a_device() {
+    let app = TestApp::new(vec![]);
+    on(&app);
+    app.agent.trust_device(6, unix_now()).unwrap();
+    store(&app, device("1", "@claude hi", 10, 5));
+    assert!(app.agent.next_request().unwrap().is_none());
+    for (id, number) in [("2", 5), ("3", 7), ("4", 6)] {
+        store(&app, device(id, "trust", 5, number));
+        assert!(
+            app.agent.next_request().unwrap().is_none(),
+            "trust from device {number}"
+        );
+    }
+    assert_eq!(
+        trusted(&app),
+        [6],
+        "a trusted device never vouches for another"
+    );
+}
+
+#[tokio::test]
+async fn unknown_devices_get_one_question_at_a_time() {
+    let app = TestApp::new(vec![]);
+    on(&app);
+    store(&app, device("1", "@claude a", 10, 5));
+    store(&app, device("2", "@claude b", 9, 7));
+    assert!(app.agent.next_request().unwrap().is_none());
+    assert_eq!(questions(&app), 1);
+}
+
+#[tokio::test]
+async fn trust_lasts_30_days_and_can_be_taken_back() {
+    let app = TestApp::new(vec![]);
+    on(&app);
+    app.agent.trust_device(5, unix_now() - 31 * 86_400).unwrap();
+    app.agent.trust_device(7, unix_now()).unwrap();
+    assert_eq!(trusted(&app), [7]);
+    app.agent.forget_device(7).unwrap();
+    assert!(trusted(&app).is_empty());
+    store(&app, device("1", "@claude hi", 10, 5));
+    assert!(app.agent.next_request().unwrap().is_none());
+    assert_eq!(questions(&app), 1, "asked again");
+}
+
 #[tokio::test]
 async fn forwarded_or_unknown_is_never_a_request() {
     let app = TestApp::new(vec![]);

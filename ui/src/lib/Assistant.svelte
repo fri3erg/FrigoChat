@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { addToClaude, claudeRunning, getActivity, stopClaude, getAssistant, getLinks, setAssistant, type Activity, type Assistant, type Every, type Links } from './api'
+  import { addToClaude, claudeRunning, forgetDevice, getActivity, stopClaude, getAssistant, getLinks, setAssistant, trustedDevices, type Activity, type Assistant, type Every, type Links, type TrustedDevice } from './api'
   import { attempt } from './session.svelte'
   import { listTime } from './time'
 
@@ -13,6 +13,7 @@
   let saving = $state(false)
   let links = $state.raw<Links | null>(null)
   let activity = $state.raw<Activity[]>([])
+  let devices = $state.raw<TrustedDevice[]>([])
   let adding = $state<string | null>(null)
   /** What adding led to, by program. */
   let notes = $state<Record<string, string>>({})
@@ -41,7 +42,7 @@
 
   async function refresh() {
     await attempt('Could not read the settings', async () => {
-      ;[now, activity] = await Promise.all([getAssistant(), getActivity(100)])
+      ;[now, activity, devices] = await Promise.all([getAssistant(), getActivity(100), trustedDevices()])
     })
   }
 
@@ -53,6 +54,12 @@
     await refresh()
     saving = false
   }
+
+  async function forget(device: number) {
+    await attempt('Could not forget the device', () => forgetDevice(device))
+    await refresh()
+  }
+  const day = (ts: number) => new Date(ts * 1000).toLocaleDateString(undefined, { day: 'numeric', month: 'short' })
 
   async function refreshLinks() {
     links = (await attempt('Could not look at the Claude programs', getLinks)) ?? links
@@ -89,6 +96,8 @@
     request: 'Request from your chat',
     confirmed: 'Sent what you confirmed',
     refused: 'Refused a request',
+    'trust device': 'Trusted a device you confirmed',
+    'forget device': 'Forgot a device',
   }
   const said = (a: Activity) =>
     [`${ACTIONS[a.action] ?? a.action}${a.name ? ` “${a.name}”` : ''}`, a.detail, ['ok', 'done'].includes(a.result) ? '' : a.result].filter(Boolean).join(', ')
@@ -112,7 +121,7 @@
       <input type="checkbox" role="switch" checked={now.here} disabled={!now.enabled || saving} onchange={(e) => set({ here: e.currentTarget.checked })} />
       <span>Run the to-do check on this PC</span>
     </label>
-    <p>Turn it on on one PC only, your main one. Each PC keeps its own to-do list.</p>
+    <p>Turn it on on one PC only, your main one. It also answers @claude in your own chat. Your PCs share the to-do list.</p>
     <label class="every">
       <span>To-do check</span>
       <select value={now.check} disabled={!now.enabled || !now.here || saving} onchange={(e) => set({ check: e.currentTarget.value as Every })}>
@@ -122,6 +131,17 @@
       </select>
     </label>
     <p>Between 9 and 18, Claude reads what's new in your own chat and keeps your to-dos. Nothing new, no check.</p>
+
+    {#if now.here}
+      <h3>Devices that can ask</h3>
+      <p>Your phone and this PC. Another linked device asks once, and you reply trust from your phone.</p>
+      {#each devices as d (d.device)}
+        <div class="program">
+          <span>Linked device {d.device} <em>until {day(d.until)}</em></span>
+          <button class="add" onclick={() => forget(d.device)}>Forget</button>
+        </div>
+      {/each}
+    {/if}
 
     <h3>Connected to</h3>
     {#each PROGRAMS as { target, name, after }}

@@ -69,7 +69,7 @@ fn write(conn: &Connection, msg: &Message) -> Result<()> {
         msg.status as i64,
         msg.edited,
         msg.forwarded,
-        msg.origin.map(|o| o.as_str()),
+        msg.origin.map(|o| o.stored()),
     ])?;
     Ok(())
 }

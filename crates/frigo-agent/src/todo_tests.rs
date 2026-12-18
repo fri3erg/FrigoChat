@@ -111,6 +111,19 @@ fn keys_and_passwords_never_reach_the_check() {
 }
 
 #[test]
+fn a_trusted_device_counts_for_the_check() {
+    let laptop = Message {
+        origin: Some(frigo_core::model::Origin::Device(5)),
+        ..mine("1", "buy bread", 60)
+    };
+    let app = TestApp::new(vec![laptop]);
+    on(&app);
+    assert_eq!(app.agent.inbox().unwrap(), "nothing new");
+    app.agent.trust_device(5, unix_now()).unwrap();
+    assert!(app.agent.inbox().unwrap().contains("You: buy bread"));
+}
+
+#[test]
 fn requests_and_answers_are_left_out() {
     let app = TestApp::new(vec![mine("1", "@Claude do x", 120), mine("2", "🔶 ok", 60)]);
     on(&app);
