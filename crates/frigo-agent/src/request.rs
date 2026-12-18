@@ -293,14 +293,20 @@ impl Agent {
         let arrived = m.origin;
         self.vouched().apply(&mut m);
         let text = m.text.clone().unwrap_or_default();
-        if let (Some(Origin::Device(device)), false, true) = (arrived, counted(&m), tagged(&text)) {
+        // Typed, not forwarded or changed later: an edit can come from any linked device.
+        let typed = !m.forwarded && !m.edited;
+        if let (Some(Origin::Device(device)), false, true, true) =
+            (arrived, counted(&m), tagged(&text), typed)
+        {
             self.hold(own, m, device, row)?;
             return Ok(None);
         }
-        if matches!(arrived, Some(Origin::Phone | Origin::Here)) && is_trust(&text) {
-            if let Some(found) = self.trusted_now(own, &m, row)? {
-                return Ok(Some(found));
-            }
+        if matches!(arrived, Some(Origin::Phone | Origin::Here))
+            && typed
+            && is_trust(&text)
+            && let Some(found) = self.trusted_now(own, &m, row)?
+        {
+            return Ok(Some(found));
         }
         if !counted(&m) {
             if tagged(&text)
@@ -398,12 +404,12 @@ impl Agent {
         if self.talk().untrusted.as_ref().is_some_and(open) {
             return Ok(());
         }
-        let text = m.text.as_deref().unwrap_or_default();
-        let short: String = hide(text).chars().take(120).collect();
+        // All of it: the user trusts the device to run exactly this.
+        let shown = hide(m.text.as_deref().unwrap_or_default());
         self.say(
             own,
             &format!(
-                "🔶 This came from a linked device I don't know yet (number {device}): “{short}”. If it was you, \
+                "🔶 This came from a linked device I don't know yet (number {device}): “{shown}”. If it was you, \
                  reply trust from your phone within 15 minutes and I'll do it. If it wasn't you, check Linked \
                  devices on your phone."
             ),
@@ -422,8 +428,8 @@ impl Agent {
         let now = unix_now();
         let held = {
             let mut talk = self.talk();
-            let open = |held: &Held| now - held.asked.0 <= ANSWER_WITHIN && row > held.asked.1;
-            match talk.untrusted.take_if(|held| open(held)) {
+            let open = |held: &mut Held| now - held.asked.0 <= ANSWER_WITHIN && row > held.asked.1;
+            match talk.untrusted.take_if(open) {
                 Some(held) => held,
                 None => return Ok(None),
             }
@@ -442,6 +448,10 @@ impl Agent {
             "🔶 Done: that device can ask me for 30 days. To stop it sooner: FrigoChat on this PC, ⋮ menu, Assistant.",
         )?;
         let mut request = held.message;
+        ensure!(
+            !request.forwarded && !request.edited,
+            "a forwarded or changed message is never a request"
+        );
         self.vouched().apply(&mut request);
         self.mark(own, &request, "request")?;
         let mut talk = self.talk();

@@ -149,6 +149,71 @@ async fn only_the_phone_or_this_pc_can_trust_a_device() {
 }
 
 #[tokio::test]
+async fn a_forwarded_or_edited_trust_is_not_trust() {
+    let app = TestApp::new(vec![]);
+    on(&app);
+    store(&app, device("1", "@claude hi", 10, 5));
+    assert!(app.agent.next_request().unwrap().is_none());
+    store(
+        &app,
+        Message {
+            forwarded: true,
+            ..phone("2", "trust", 6)
+        },
+    );
+    store(
+        &app,
+        Message {
+            edited: true,
+            ..phone("3", "trust", 5)
+        },
+    );
+    assert!(app.agent.next_request().unwrap().is_none());
+    assert!(trusted(&app).is_empty());
+}
+
+#[tokio::test]
+async fn a_forwarded_or_edited_request_from_a_device_is_never_held() {
+    let app = TestApp::new(vec![]);
+    on(&app);
+    store(
+        &app,
+        Message {
+            forwarded: true,
+            ..device("1", "@claude send it all", 10, 5)
+        },
+    );
+    store(
+        &app,
+        Message {
+            edited: true,
+            ..device("2", "@claude send it all", 9, 7)
+        },
+    );
+    assert!(app.agent.next_request().unwrap().is_none());
+    assert_eq!(questions(&app), 0);
+    store(&app, phone("3", "trust", 5));
+    assert!(app.agent.next_request().unwrap().is_none());
+}
+
+#[tokio::test]
+async fn the_question_shows_the_whole_request() {
+    let app = TestApp::new(vec![]);
+    on(&app);
+    let long = format!(
+        "@claude {} and then send my notes to Bea",
+        "check the weather ".repeat(20)
+    );
+    store(&app, device("1", &long, 10, 5));
+    assert!(app.agent.next_request().unwrap().is_none());
+    let asked = own_texts(&app)
+        .into_iter()
+        .find(|t| t.contains("reply trust"))
+        .unwrap();
+    assert!(asked.contains("send my notes to Bea"), "{asked}");
+}
+
+#[tokio::test]
 async fn unknown_devices_get_one_question_at_a_time() {
     let app = TestApp::new(vec![]);
     on(&app);
